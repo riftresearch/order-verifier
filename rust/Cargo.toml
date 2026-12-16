@@ -1,0 +1,49 @@
+[package]
+name = "rift-order-verifier"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Offline verifier for Rift ML-DSA-65 RFC 9881 X.509 order commitments"
+repository = "https://github.com/riftresearch/order-verifier"
+
+[features]
+default = []
+# Exposes deterministic X.509 / commitment issuance helpers used by the conformance vector generator and fuzzer.
+test-helpers = ["dep:const-oid", "dep:x509-cert"]
+
+[dependencies]
+aws-lc-rs = "1.20.0"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+const-oid = { version = "0.9", optional = true }
+hex = "0.4"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
+sha2 = "0.10"
+thiserror = "2.0"
+x509-cert = { version = "0.2.5", default-features = false, features = ["pem", "std"], optional = true }
+
+[[bin]]
+name = "gen-vectors"
+path = "src/bin/gen_vectors.rs"
+required-features = ["test-helpers"]
+
+[[bin]]
+name = "diff-oracle"
+path = "src/bin/diff_oracle.rs"
+
+[[bin]]
+name = "fuzz-gen"
+path = "src/bin/fuzz_gen.rs"
+required-features = ["test-helpers"]
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"

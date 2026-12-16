@@ -1,0 +1,21 @@
+# Rust
+rust/target/
+
+# TypeScript / Node
+ts/node_modules/
+ts/dist/
+
+# Go build artifacts
+go/diff-oracle-bin
+
+# Python
+python/.venv/
+python/uv.lock
+python/__pycache__/
+python/src/*.egg-info/
+python/build/
+python/dist/
+**/__pycache__/
+.pytest_cache/
+.mypy_cache/
+.DS_Store
