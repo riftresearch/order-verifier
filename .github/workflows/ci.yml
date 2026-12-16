@@ -16,27 +16,24 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: "1.96.1"
           components: clippy, rustfmt
 
-      - name: Setup Node 24
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
 
-      - name: Setup Go 1.27
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.27.5"
 
-      - name: Setup Python & uv
-        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
         with:
           python-version: "3.12"
 
-      - name: Rust format, clippy, tests, and oracle/fuzzer release build
+      - name: Rust check, tests, and oracle/fuzzer release build
         working-directory: rust
         run: |
           cargo fmt --check
@@ -45,38 +42,38 @@ jobs:
           cargo test --locked
           cargo build --locked --release --features test-helpers --bin diff-oracle --bin fuzz-gen
 
-      - name: TypeScript typecheck, build, and conformance tests
+      - name: TypeScript typecheck, build, and tests
         working-directory: ts
         run: |
           npm ci --ignore-scripts
+          npm run fmt:check
           npm run typecheck
           npm test
 
-      - name: Verify embedded root certs are byte-identical to certs/prod-commitment-root.pem
+      - name: Verify embedded prod root certs match certs/prod-commitment-root.pem
         run: |
           cmp certs/prod-commitment-root.pem rust/prod-commitment-root.pem
           cmp certs/prod-commitment-root.pem go/prod_root_cert.pem
           cmp certs/prod-commitment-root.pem python/src/rift_order_verifier/prod-commitment-root.pem
           node --input-type=module -e '
             import { readFileSync } from "node:fs";
-            import { PROD_COMMITMENT_ROOT_CERT_PEM } from "./ts/dist/index.js";
-            const canonical = readFileSync("certs/prod-commitment-root.pem", "utf8");
-            if (PROD_COMMITMENT_ROOT_CERT_PEM !== canonical) process.exit(1);
+            import { PROD_ROOT_CERT_PEM } from "./ts/dist/index.js";
+            if (PROD_ROOT_CERT_PEM !== readFileSync("certs/prod-commitment-root.pem", "utf8")) process.exit(1);
           '
 
-      - name: Go vet, conformance tests, and oracle build
+      - name: Go vet, tests, and oracle build
         working-directory: go
         run: |
+          test -z "$(gofmt -l .)"
           go vet ./...
           go test -race -count=1 ./...
           go build -o diff-oracle-bin ./cmd/diff-oracle
 
-      - name: Python conformance tests and mypy strict
+      - name: Python tests and mypy strict
         working-directory: python
         run: |
-          PYTHONPATH=src uv run --with "cryptography>=50,<52" --with "pytest>=8,<9" pytest -q
-          PYTHONPATH=src uv run --with "cryptography>=50,<52" --with "mypy>=1.14,<2" mypy --strict src/rift_order_verifier
+          PYTHONPATH=src uv run --no-project --with "cryptography>=50,<52" --with "pytest==8.4.2" --with "mypy==1.20.2" --with "ruff==0.17.7" bash -c "ruff format --check . ../fuzz/run_diff_fuzz.py && ruff check . ../fuzz/run_diff_fuzz.py && pytest -q && mypy --strict src/rift_order_verifier"
 
-      - name: 4-way cross-language differential fuzzer (Rust vs TS vs Go vs Python)
+      - name: 4-way cross-language differential fuzzer
         run: |
-          uv run --with "cryptography>=50,<52" python fuzz/run_diff_fuzz.py 2000
+          uv run --no-project --with "cryptography>=50,<52" python fuzz/run_diff_fuzz.py 2000

@@ -3,168 +3,97 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
+	"math/big"
 	"os"
 	"strings"
+	"time"
 
 	verifier "github.com/riftresearch/order-verifier/go"
 )
 
-type oracleRequest struct {
-	Mode              string                       `json:"mode"`
-	RootCertPEM       string                       `json:"root_cert_pem"`
-	Commitment        *verifier.OrderCommitment    `json:"commitment"`
-	OrderResponse     *verifier.OrderResponse      `json:"order_response"`
-	OrderResponseJSON *string                      `json:"order_response_json"`
-	ExpectedTerms     *verifier.ExpectedOrderTerms `json:"expected_terms"`
-	Now               *string                      `json:"now"`
+type req struct {
+	Mode          string                       `json:"mode"`
+	RootCertPEM   string                       `json:"root_cert_pem"`
+	Commitment    *verifier.OrderCommitment    `json:"commitment"`
+	ExpectedTerms *verifier.ExpectedOrderTerms `json:"expected_terms"`
+	Now           *string                      `json:"now"`
 }
 
-type oracleResponse struct {
-	Valid        bool             `json:"valid"`
-	Error        string           `json:"error,omitempty"`
-	Verified     *verifiedSummary `json:"verified,omitempty"`
-	VerifiedRoot *rootSummary     `json:"verified_root,omitempty"`
+func epochNanosString(t time.Time) string {
+	u := t.UTC()
+	n := big.NewInt(u.Unix())
+	n.Mul(n, big.NewInt(1_000_000_000))
+	return n.Add(n, big.NewInt(int64(u.Nanosecond()))).String()
 }
 
-type rootSummary struct {
-	RootKeyID string `json:"root_key_id"`
-	DERSHA256 string `json:"der_sha256"`
-	SKI       string `json:"ski"`
-	NotBefore string `json:"not_before"`
-	NotAfter  string `json:"not_after"`
+func fmtAuto(t time.Time) string {
+	u := t.UTC()
+	base := u.Format("2006-01-02T15:04:05")
+	if u.Nanosecond() == 0 {
+		return base + "Z"
+	}
+	f := fmt.Sprintf("%09d", u.Nanosecond())
+	n := len(strings.TrimRight(f, "0"))
+	if n <= 3 {
+		return base + "." + f[:3] + "Z"
+	}
+	if n <= 6 {
+		return base + "." + f[:6] + "Z"
+	}
+	return base + "." + f + "Z"
 }
 
-type verifiedSummary struct {
-	Version                uint32  `json:"version"`
-	RootKeyID              string  `json:"root_key_id"`
-	SignerKeyID            string  `json:"signer_key_id"`
-	SignerPublicKeySHA256  string  `json:"signer_public_key_sha256"`
-	SANDNS                 string  `json:"san_dns"`
-	NotBefore              string  `json:"not_before"`
-	NotAfter               string  `json:"not_after"`
-	OrderID                string  `json:"order_id"`
-	QuoteID                string  `json:"quote_id"`
-	Format                 string  `json:"format"`
-	DepositAddress         string  `json:"deposit_address"`
-	From                   string  `json:"from"`
-	To                     string  `json:"to"`
-	AmountIn               string  `json:"amount_in"`
-	ToAddress              string  `json:"to_address"`
-	RefundAddress          *string `json:"refund_address"`
-	IntegratorFeeBps       *uint16 `json:"integrator_fee_bps"`
-	IntegratorFeeRecipient *string `json:"integrator_fee_recipient"`
-	DepositDeadline        string  `json:"deposit_deadline"`
-	DepositDeadlineNs      string  `json:"deposit_deadline_ns"`
-	SignedAt               string  `json:"signed_at"`
-	SignedAtNs             string  `json:"signed_at_ns"`
-}
-
-func evalOne(req oracleRequest) oracleResponse {
-	root, err := verifier.ParseRootCertPEM(req.RootCertPEM)
+func evalOne(r req) map[string]any {
+	root, err := verifier.ParseRootCert(r.RootCertPEM)
 	if err != nil {
-		return oracleResponse{Valid: false, Error: err.Error()}
+		return map[string]any{"valid": false, "error": err.Error()}
 	}
-	if req.Mode == "root_cert" {
-		return oracleResponse{
-			Valid: true,
-			VerifiedRoot: &rootSummary{
-				RootKeyID: root.KeyID(),
-				DERSHA256: root.DERSHA256(),
-				SKI:       root.SKIHex(),
-				NotBefore: verifier.FormatRFC3339AutoSi(root.NotBefore()),
-				NotAfter:  verifier.FormatRFC3339AutoSi(root.NotAfter()),
-			},
-		}
+	if r.Mode == "root_cert" {
+		return map[string]any{"valid": true}
 	}
-
-	var res *verifier.VerifiedOrderCommitment
-	switch req.Mode {
-	case "commitment_historical":
-		res, err = verifier.VerifyOrderCommitmentHistorical(root, req.Commitment)
-	case "commitment_for_deposit":
-		if req.Now == nil {
-			return oracleResponse{Valid: false, Error: "missing now"}
-		}
-		now, parseErr := verifier.ParseRFC3339Strict(*req.Now)
-		if parseErr != nil {
-			return oracleResponse{Valid: false, Error: parseErr.Error()}
-		}
-		res, err = verifier.VerifyOrderCommitmentForDeposit(root, req.Commitment, req.ExpectedTerms, now)
-	case "order_response_historical":
-		res, err = verifier.VerifyOrderResponseHistorical(root, req.OrderResponse)
-	case "order_response_for_deposit":
-		if req.Now == nil {
-			return oracleResponse{Valid: false, Error: "missing now"}
-		}
-		now, parseErr := verifier.ParseRFC3339Strict(*req.Now)
-		if parseErr != nil {
-			return oracleResponse{Valid: false, Error: parseErr.Error()}
-		}
-		res, err = verifier.VerifyOrderResponseForDeposit(root, req.OrderResponse, req.ExpectedTerms, now)
-	case "order_response_json_historical":
-		if req.OrderResponseJSON == nil {
-			return oracleResponse{Valid: false, Error: "missing order_response_json"}
-		}
-		res, err = verifier.VerifyOrderResponseJSONHistorical(root, []byte(*req.OrderResponseJSON))
-	case "order_response_json_for_deposit":
-		if req.OrderResponseJSON == nil || req.Now == nil {
-			return oracleResponse{Valid: false, Error: "missing order_response_json or now"}
-		}
-		now, parseErr := verifier.ParseRFC3339Strict(*req.Now)
-		if parseErr != nil {
-			return oracleResponse{Valid: false, Error: parseErr.Error()}
-		}
-		res, err = verifier.VerifyOrderResponseJSONForDeposit(root, []byte(*req.OrderResponseJSON), req.ExpectedTerms, now)
-	default:
-		return oracleResponse{Valid: false, Error: "unknown mode"}
+	if r.Mode != "verify" {
+		return map[string]any{"valid": false, "error": "unknown mode"}
 	}
+	if r.Now == nil {
+		return map[string]any{"valid": false, "error": "missing now"}
+	}
+	now, pe := time.Parse(time.RFC3339Nano, *r.Now)
+	if pe != nil {
+		return map[string]any{"valid": false, "error": pe.Error()}
+	}
+	p, err := verifier.Verify(root, r.Commitment, r.ExpectedTerms, now)
 	if err != nil {
-		return oracleResponse{Valid: false, Error: err.Error()}
+		return map[string]any{"valid": false, "error": err.Error()}
 	}
-	p := res.Payload
-	return oracleResponse{
-		Valid: true,
-		Verified: &verifiedSummary{
-			Version:                p.Version,
-			RootKeyID:              root.KeyID(),
-			SignerKeyID:            res.Cert.SignerKeyID,
-			SignerPublicKeySHA256:  res.Cert.SignerPublicKeySHA256,
-			SANDNS:                 res.Cert.SANDNS,
-			NotBefore:              verifier.FormatRFC3339AutoSi(res.Cert.NotBefore),
-			NotAfter:               verifier.FormatRFC3339AutoSi(res.Cert.NotAfter),
-			OrderID:                p.OrderID,
-			QuoteID:                p.QuoteID,
-			Format:                 p.Format,
-			DepositAddress:         p.DepositAddress,
-			From:                   p.From,
-			To:                     p.To,
-			AmountIn:               p.AmountIn,
-			ToAddress:              p.ToAddress,
-			RefundAddress:          p.RefundAddress,
-			IntegratorFeeBps:       p.IntegratorFeeBps,
-			IntegratorFeeRecipient: p.IntegratorFeeRecipient,
-			DepositDeadline:        verifier.FormatRFC3339AutoSi(p.DepositDeadline),
-			DepositDeadlineNs:      verifier.EpochNanosString(p.DepositDeadline),
-			SignedAt:               verifier.FormatRFC3339AutoSi(p.SignedAt),
-			SignedAtNs:             verifier.EpochNanosString(p.SignedAt),
+	return map[string]any{
+		"valid": true,
+		"verified": map[string]any{
+			"version":  p.Version,
+			"order_id": p.OrderID, "quote_id": p.QuoteID, "format": p.Format,
+			"deposit_address": p.DepositAddress, "from": p.From, "to": p.To,
+			"amount_in": p.AmountIn, "to_address": p.ToAddress, "refund_address": p.RefundAddress,
+			"integrator_fee_bps": p.IntegratorFeeBps, "integrator_fee_recipient": p.IntegratorFeeRecipient,
+			"deposit_deadline": fmtAuto(p.DepositDeadline), "deposit_deadline_ns": epochNanosString(p.DepositDeadline),
+			"signed_at": fmtAuto(p.SignedAt), "signed_at_ns": epochNanosString(p.SignedAt),
 		},
 	}
 }
 
 func main() {
-	scanner := bufio.NewScanner(os.Stdin)
-	scanner.Buffer(make([]byte, 0, 1024*1024), 16*1024*1024)
+	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 0, 1024*1024), 16*1024*1024)
 	enc := json.NewEncoder(os.Stdout)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
 		if line == "" {
 			continue
 		}
-		var req oracleRequest
-		if err := json.Unmarshal([]byte(line), &req); err != nil {
-			_ = enc.Encode(oracleResponse{Valid: false, Error: err.Error()})
+		var r req
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			_ = enc.Encode(map[string]any{"valid": false, "error": err.Error()})
 			continue
 		}
-		_ = enc.Encode(evalOne(req))
+		_ = enc.Encode(evalOne(r))
 	}
 }

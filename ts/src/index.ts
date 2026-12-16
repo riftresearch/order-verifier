@@ -1,52 +1,38 @@
-import { calendarToEpochSeconds } from "./asn1.js";
-import { decodeCanonicalBase64 } from "./base64.js";
+import { bytesToHex, concatBytes, hexToBytes } from "@noble/hashes/utils.js";
+import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import { PROD_COMMITMENT_ROOT_CERT_PEM } from "./prod-root-cert.js";
-import {
-  type StrictJsonValue,
-  isStrictNumber,
-  isWellFormedUnicode,
-  parseStrictJson,
-} from "./strict-json.js";
-import {
-  MAX_CERT_DER_BYTES,
-  MAX_CHAIN_PEM_BYTES,
-  ML_DSA_65_OID,
-  ML_DSA_65_PUBLIC_KEY_LEN,
-  ML_DSA_65_SIGNATURE_LEN,
-  type ParsedRootCert,
-  ROOT_CA_COMMON_NAME,
-  SIGNER_SAN_DNS,
-  type VerifiedDelegationCert,
-  parseAndValidateRootDer,
-  parseAndValidateRootPem,
-  verifyCertificateChain as verifyCertChainInternal,
-  verifyMlDsa65,
-} from "./x509.js";
 
-export {
-  MAX_CERT_DER_BYTES,
-  MAX_CHAIN_PEM_BYTES,
-  ML_DSA_65_OID,
-  ML_DSA_65_PUBLIC_KEY_LEN,
-  ML_DSA_65_SIGNATURE_LEN,
-  PROD_COMMITMENT_ROOT_CERT_PEM,
-  ROOT_CA_COMMON_NAME,
-  SIGNER_SAN_DNS,
-  type VerifiedDelegationCert,
-};
+export const PROD_ROOT_CERT_PEM = PROD_COMMITMENT_ROOT_CERT_PEM;
+export const ALGORITHM = "ml-dsa-65";
+export const SIGNER_SAN_DNS = "order-commitment-signer.rift.internal";
+export const DOMAIN_PREFIX = "rift/order-commitment/v1\n";
 
-export const COMMITMENT_ALGORITHM = "ml-dsa-65";
-export const ORDER_COMMITMENT_VERSION = 1;
-export const ORDER_COMMITMENT_DOMAIN_PREFIX = "rift/order-commitment/v1\n";
-export const MAX_PAYLOAD_BYTES = 16 * 1024;
-export const MAX_SIGNATURE_B64_BYTES = 8 * 1024;
-export const MAX_ORDER_JSON_BYTES = 256 * 1024;
+const MAX_CHAIN_LEN = 4;
+const MAX_CHAIN_PEM = 128 * 1024;
+const MAX_CERT_DER = 16 * 1024;
+const MAX_PAYLOAD = 16 * 1024;
+const MAX_SIG_B64 = 8 * 1024;
+const NS_PER_SEC = 1_000_000_000n;
 
-const U256_MAX_DECIMAL =
-  "115792089237316195423570985008687907853269984665640564039457584007913129639935";
-const CANONICAL_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const ALLOWED_PAYLOAD_KEYS = new Set([
-  "version",
+const V3_DER = hexToBytes("a003020102");
+const CRIT_DER = hexToBytes("0101ff");
+const ALG_DER = hexToBytes("300b0609608648016503040312");
+const SPKI_PREFIX = hexToBytes("308207b2300b0609608648016503040312038207a100");
+const SIG_PREFIX = hexToBytes("03820cee00");
+const OID_BC = "551d13";
+const OID_KU = "551d0f";
+const OID_SAN = "551d11";
+const OID_EKU = "551d25";
+const OID_SERVER_AUTH = "2b06010505070301";
+const KU_DIGITAL_SIG = 0x80;
+const KU_CERT_SIGN = 0x04;
+
+const PEM_BLOCK =
+  "-----BEGIN CERTIFICATE-----\\r?\\n((?:[A-Za-z0-9+/=]+\\r?\\n)+)-----END CERTIFICATE-----";
+const PEM_BLOCK_RE = new RegExp(PEM_BLOCK, "g");
+const RFC3339_RE =
+  /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?([Zz]|([+-])(\d{2}):(\d{2}))$/;
+const REQ_KEYS = [
   "order_id",
   "quote_id",
   "format",
@@ -55,739 +41,471 @@ const ALLOWED_PAYLOAD_KEYS = new Set([
   "to",
   "amount_in",
   "to_address",
-  "refund_address",
-  "integrator_fee_bps",
-  "integrator_fee_recipient",
   "deposit_deadline",
   "signed_at",
-]);
-const KNOWN_OUTER_FIELDS = new Set([
-  "id",
-  "quote_id",
-  "format",
-  "deposit_address",
-  "from",
-  "to",
-  "amount_in",
-  "to_address",
+] as const;
+const PAYLOAD_KEYS = new Set<string>([
+  ...REQ_KEYS,
+  "version",
   "refund_address",
   "integrator_fee_bps",
   "integrator_fee_recipient",
-  "deposit_deadline",
-  "commitment",
 ]);
-
-const TEXT_ENCODER = new TextEncoder();
-
-// Module-private map and constructor token so JS callers cannot spoof or mutate root certs at runtime.
-const ROOT_CERT_INTERNAL = new WeakMap<CommitmentRootCert, ParsedRootCert>();
-const ROOT_CERT_TOKEN = Symbol("CommitmentRootCert");
+const ENC = new TextEncoder();
+const LATIN1 = new TextDecoder("latin1");
+const PREFIX_BYTES = ENC.encode(DOMAIN_PREFIX);
+const ROOT_TOKEN = Symbol("RootCert");
 
 export type AmountFormat = "raw" | "formatted";
+export type TimestampInput = Date | bigint | string;
 
 export interface OrderCommitment {
-  readonly algorithm: string;
-  readonly certificate_chain: string;
-  readonly payload: string;
-  readonly signature: string;
+  algorithm: string;
+  certificate_chain: string;
+  payload: string;
+  signature: string;
 }
 
-export interface OrderCommitmentPayload {
-  readonly version: number;
-  readonly order_id: string;
-  readonly quote_id: string;
-  readonly format: AmountFormat;
-  readonly deposit_address: string;
-  readonly from: string;
-  readonly to: string;
-  readonly amount_in: string;
-  readonly to_address: string;
-  readonly refund_address: string | null;
-  readonly integrator_fee_bps: number | null;
-  readonly integrator_fee_recipient: string | null;
-  readonly deposit_deadline: string;
-  readonly deposit_deadline_ns: bigint;
-  readonly signed_at: string;
-  readonly signed_at_ns: bigint;
-}
-
-export interface VerifiedOrderCommitment {
-  readonly cert: VerifiedDelegationCert;
-  readonly payload: OrderCommitmentPayload;
-}
-
-/** Caller's intended trade parameters required by all pre-deposit verification APIs (SPEC §7). */
 export interface ExpectedOrderTerms {
-  readonly quote_id?: string | null;
-  readonly order_id?: string | null;
-  readonly format: AmountFormat;
-  readonly from: string;
-  readonly to: string;
-  readonly amount_in: string;
-  readonly to_address: string;
-  readonly refund_address: string | null;
-  readonly integrator_fee_bps: number | null;
-  readonly integrator_fee_recipient: string | null;
+  quote_id?: string | null;
+  order_id?: string | null;
+  format: AmountFormat;
+  from: string;
+  to: string;
+  amount_in: string;
+  to_address: string;
+  refund_address: string | null;
+  integrator_fee_bps: number | null;
+  integrator_fee_recipient: string | null;
 }
 
-export interface OrderResponse {
-  readonly id: string;
-  readonly quote_id: string;
-  readonly format: AmountFormat;
-  readonly deposit_address: string;
-  readonly from: string;
-  readonly to: string;
-  readonly amount_in: string;
-  readonly to_address: string;
-  readonly refund_address?: string | null;
-  readonly integrator_fee_bps?: number | null;
-  readonly integrator_fee_recipient?: string | null;
-  readonly deposit_deadline: string;
-  readonly commitment?: OrderCommitment | null;
+export interface OrderPayload {
+  version: number;
+  order_id: string;
+  quote_id: string;
+  format: AmountFormat;
+  deposit_address: string;
+  from: string;
+  to: string;
+  amount_in: string;
+  to_address: string;
+  refund_address: string | null;
+  integrator_fee_bps: number | null;
+  integrator_fee_recipient: string | null;
+  deposit_deadline: string;
+  deposit_deadline_ns: bigint;
+  signed_at: string;
+  signed_at_ns: bigint;
 }
 
-export class CommitmentVerificationError extends Error {
-  override readonly name = "CommitmentVerificationError";
-  constructor(message: string) {
-    super(message);
+export class VerificationError extends Error {
+  override readonly name = "VerificationError";
+}
+
+interface ParsedCert {
+  tbs: Uint8Array;
+  issuer: Uint8Array;
+  subject: Uint8Array;
+  pk: Uint8Array;
+  sig: Uint8Array;
+  notBefore: bigint;
+  notAfter: bigint;
+  ca: boolean;
+  pathLen: number | null;
+  ku: number | null;
+  hasSignerSan: boolean;
+  ekuAllowsServer: boolean;
+}
+
+let unwrapRoot!: (r: RootCert) => ParsedCert;
+
+export class RootCert {
+  readonly #cert: ParsedCert;
+
+  static {
+    unwrapRoot = (r) => {
+      guard(r instanceof RootCert, "invalid RootCert");
+      return r.#cert;
+    };
   }
-}
 
-export class CommitmentRootCert {
-  private constructor(token: symbol, inner: ParsedRootCert) {
-    if (token !== ROOT_CERT_TOKEN) {
-      throw new CommitmentVerificationError(
-        "CommitmentRootCert must be constructed via fromPem() or fromDer()",
-      );
-    }
-    ROOT_CERT_INTERNAL.set(this, inner);
+  private constructor(tok: symbol, cert: ParsedCert) {
+    guard(tok === ROOT_TOKEN, "use RootCert.fromPem()");
+    this.#cert = cert;
     Object.freeze(this);
   }
 
-  static fromPem(pem: string): CommitmentRootCert {
-    try {
-      return new CommitmentRootCert(ROOT_CERT_TOKEN, parseAndValidateRootPem(pem));
-    } catch (err) {
-      throw wrapError(err);
-    }
-  }
-
-  static fromDer(der: Uint8Array): CommitmentRootCert {
-    try {
-      return new CommitmentRootCert(ROOT_CERT_TOKEN, parseAndValidateRootDer(der));
-    } catch (err) {
-      throw wrapError(err);
-    }
-  }
-
-  get keyId(): string {
-    return unwrapRoot(this).keyId;
-  }
-
-  get derSha256(): string {
-    return unwrapRoot(this).derSha256;
-  }
-
-  get skiHex(): string {
-    return unwrapRoot(this).skiHex;
-  }
-
-  get publicKey(): Uint8Array {
-    return new Uint8Array(unwrapRoot(this).publicKey);
-  }
-
-  get notBeforeSec(): bigint {
-    return unwrapRoot(this).notBeforeSec;
-  }
-
-  get notAfterSec(): bigint {
-    return unwrapRoot(this).notAfterSec;
+  static fromPem(pem: string): RootCert {
+    return run(() => new RootCert(ROOT_TOKEN, parseCert(parsePem(pem, 1)[0]!)));
   }
 }
 
-function unwrapRoot(cert: CommitmentRootCert): ParsedRootCert {
-  const inner = ROOT_CERT_INTERNAL.get(cert);
-  if (inner === undefined) {
-    throw new CommitmentVerificationError("invalid CommitmentRootCert instance");
-  }
-  return inner;
+let cachedProd: RootCert | null = null;
+export function prodRootCert(): RootCert {
+  return (cachedProd ??= RootCert.fromPem(PROD_ROOT_CERT_PEM));
 }
 
-let cachedProdRoot: CommitmentRootCert | null = null;
-
-/** Returns the validated pinned Rift production Root CA certificate (`keyId = 81f09783d35cbf87`). */
-export function prodRootCert(): CommitmentRootCert {
-  if (cachedProdRoot === null) {
-    cachedProdRoot = CommitmentRootCert.fromPem(PROD_COMMITMENT_ROOT_CERT_PEM);
-  }
-  return cachedProdRoot;
-}
-
-export function verifyCertificateChain(
-  rootCert: CommitmentRootCert,
-  certificateChainPem: string,
-): VerifiedDelegationCert {
-  try {
-    return verifyCertChainInternal(unwrapRoot(rootCert), certificateChainPem);
-  } catch (err) {
-    throw wrapError(err);
-  }
-}
-
-/**
- * Offline historical commitment verification (no wall-clock expiry, deadline, or intent check).
- * Payers MUST use `verifyOrderResponseJsonForDeposit` or `verifyOrderCommitmentForDeposit`.
- */
-export function verifyOrderCommitmentHistorical(
-  rootCert: CommitmentRootCert,
-  commitment: OrderCommitment,
-): VerifiedOrderCommitment {
-  try {
-    if (typeof commitment !== "object" || commitment === null) {
-      throw new Error("commitment must be an object");
-    }
-    // Snapshot fields once so getter/Proxy objects cannot swap values between checks.
-    const algorithm = commitment.algorithm;
-    const certificateChain = commitment.certificate_chain;
-    const payloadStr = commitment.payload;
-    const signature = commitment.signature;
-    if (
-      typeof algorithm !== "string" ||
-      typeof certificateChain !== "string" ||
-      typeof payloadStr !== "string" ||
-      typeof signature !== "string"
-    ) {
-      throw new Error("commitment fields must be strings");
-    }
-    if (certificateChain.length > MAX_CHAIN_PEM_BYTES) {
-      throw new Error(`certificate_chain exceeds maximum ${MAX_CHAIN_PEM_BYTES} bytes`);
-    }
-    if (payloadStr.length > MAX_PAYLOAD_BYTES) {
-      throw new Error(`payload exceeds maximum ${MAX_PAYLOAD_BYTES} bytes`);
-    }
-    if (signature.length > MAX_SIGNATURE_B64_BYTES) {
-      throw new Error(`signature exceeds maximum ${MAX_SIGNATURE_B64_BYTES} bytes`);
-    }
-    if (!isWellFormedUnicode(payloadStr)) {
-      throw new Error("commitment payload contains unpaired UTF-16 surrogate");
-    }
-    const payloadBytes = TEXT_ENCODER.encode(payloadStr);
-    if (payloadBytes.length > MAX_PAYLOAD_BYTES) {
-      throw new Error(`payload exceeds maximum ${MAX_PAYLOAD_BYTES} bytes`);
-    }
-    if (algorithm !== COMMITMENT_ALGORITHM) {
-      throw new Error(`unsupported algorithm '${algorithm}', expected '${COMMITMENT_ALGORITHM}'`);
-    }
-
-    const cert = verifyCertChainInternal(unwrapRoot(rootCert), certificateChain);
-    const sigBytes = decodeCanonicalBase64(signature, "signature");
-    const prefixBytes = TEXT_ENCODER.encode(ORDER_COMMITMENT_DOMAIN_PREFIX);
-    const msg = new Uint8Array(prefixBytes.length + payloadBytes.length);
-    msg.set(prefixBytes, 0);
-    msg.set(payloadBytes, prefixBytes.length);
-    verifyMlDsa65(cert.signerPublicKey, msg, sigBytes, "order commitment");
-
-    const payload = parseAndValidatePayload(payloadStr, cert.notBeforeSec, cert.notAfterSec);
-    return { cert, payload };
-  } catch (err) {
-    throw wrapError(err);
-  }
-}
-
-export type TimestampInput = Date | bigint | string;
-
-/**
- * Pre-deposit verification against caller intent `expected` and wall clock `now`.
- */
-export function verifyOrderCommitmentForDeposit(
-  rootCert: CommitmentRootCert,
+export function verify(
   commitment: OrderCommitment,
   expected: ExpectedOrderTerms,
-  now: TimestampInput = new Date(),
-): VerifiedOrderCommitment {
-  try {
-    const nowNs = normalizeNowToNanos(now);
-    const verified = verifyOrderCommitmentHistorical(rootCert, commitment);
-    const nbNs = verified.cert.notBeforeSec * 1_000_000_000n;
-    const naNs = verified.cert.notAfterSec * 1_000_000_000n;
-    if (nowNs < nbNs || nowNs > naNs) {
-      throw new Error("delegation certificate is not active at now");
-    }
-    if (nowNs >= verified.payload.deposit_deadline_ns) {
-      throw new Error("order deposit deadline has passed");
-    }
-    checkExpectedTerms(expected, verified.payload);
-    return verified;
-  } catch (err) {
-    throw wrapError(err);
-  }
-}
-
-/** Historical verification of a pre-parsed OrderResponse. Prefer `verifyOrderResponseJsonHistorical` for raw HTTP JSON. */
-export function verifyOrderResponseHistorical(
-  order: OrderResponse,
-  rootCert: CommitmentRootCert = prodRootCert(),
-): VerifiedOrderCommitment {
-  try {
-    if (typeof order !== "object" || order === null) {
-      throw new Error("order response must be an object");
-    }
-    if (order.commitment === null || order.commitment === undefined) {
-      throw new Error("order response is missing commitment");
-    }
-    const verified = verifyOrderCommitmentHistorical(rootCert, order.commitment);
-    checkOuterOrderFields(order, verified.payload, false);
-    return verified;
-  } catch (err) {
-    throw wrapError(err);
-  }
-}
-
-/** Pre-deposit verification of a pre-parsed OrderResponse. Prefer `verifyOrderResponseJsonForDeposit` for raw HTTP JSON. */
-export function verifyOrderResponseForDeposit(
-  order: OrderResponse,
-  expected: ExpectedOrderTerms,
-  rootCert: CommitmentRootCert = prodRootCert(),
-  now: TimestampInput = new Date(),
-): VerifiedOrderCommitment {
-  try {
-    if (typeof order !== "object" || order === null) {
-      throw new Error("order response must be an object");
-    }
-    if (order.commitment === null || order.commitment === undefined) {
-      throw new Error("order response is missing commitment");
-    }
-    const verified = verifyOrderCommitmentForDeposit(rootCert, order.commitment, expected, now);
-    checkOuterOrderFields(order, verified.payload, true);
-    return verified;
-  } catch (err) {
-    throw wrapError(err);
-  }
-}
-
-/** Recommended historical entry point for raw HTTP JSON from `GET /order/{id}`. */
-export function verifyOrderResponseJsonHistorical(
-  rawJson: string,
-  rootCert: CommitmentRootCert = prodRootCert(),
-): VerifiedOrderCommitment {
-  try {
-    const order = parseStrictOrderResponseJson(rawJson);
-    return verifyOrderResponseHistorical(order, rootCert);
-  } catch (err) {
-    throw wrapError(err);
-  }
-}
-
-/** Recommended pre-deposit entry point for raw HTTP JSON from `POST /order?include_commitment=true`. */
-export function verifyOrderResponseJsonForDeposit(
-  rawJson: string,
-  expected: ExpectedOrderTerms,
-  rootCert: CommitmentRootCert = prodRootCert(),
-  now: TimestampInput = new Date(),
-): VerifiedOrderCommitment {
-  try {
-    const order = parseStrictOrderResponseJson(rawJson);
-    return verifyOrderResponseForDeposit(order, expected, rootCert, now);
-  } catch (err) {
-    throw wrapError(err);
-  }
-}
-
-function parseStrictOrderResponseJson(rawJson: string): OrderResponse {
-  if (typeof rawJson !== "string") {
-    throw new Error("rawJson must be a string");
-  }
-  if (rawJson.length > MAX_ORDER_JSON_BYTES) {
-    throw new Error(`order response JSON exceeds maximum ${MAX_ORDER_JSON_BYTES} bytes`);
-  }
-  if (!isWellFormedUnicode(rawJson)) {
-    throw new Error("order response JSON contains unpaired UTF-16 surrogate");
-  }
-  if (TEXT_ENCODER.encode(rawJson).length > MAX_ORDER_JSON_BYTES) {
-    throw new Error(`order response JSON exceeds maximum ${MAX_ORDER_JSON_BYTES} bytes`);
-  }
-  const parsed = parseStrictJson(rawJson, { forbidTopLevelCaseCollisions: KNOWN_OUTER_FIELDS });
-  if (!(parsed instanceof Map)) {
-    throw new Error("order response must be a JSON object");
-  }
-  const commVal = parsed.get("commitment");
-  let commitment: OrderCommitment | null = null;
-  if (commVal !== undefined && commVal !== null) {
-    if (!(commVal instanceof Map)) {
-      throw new Error("order response field 'commitment' must be an object or null");
-    }
-    commitment = {
-      algorithm: requireString(commVal, "algorithm"),
-      certificate_chain: requireString(commVal, "certificate_chain"),
-      payload: requireString(commVal, "payload"),
-      signature: requireString(commVal, "signature"),
-    };
-  }
-  const formatStr = requireString(parsed, "format");
-  if (formatStr !== "raw" && formatStr !== "formatted") {
-    throw new Error(`invalid outer format '${formatStr}'`);
-  }
-  return {
-    id: requireString(parsed, "id"),
-    quote_id: requireString(parsed, "quote_id"),
-    format: formatStr,
-    deposit_address: requireString(parsed, "deposit_address"),
-    from: requireString(parsed, "from"),
-    to: requireString(parsed, "to"),
-    amount_in: requireString(parsed, "amount_in"),
-    to_address: requireString(parsed, "to_address"),
-    refund_address: optionalString(parsed, "refund_address"),
-    integrator_fee_bps: optionalInt(parsed, "integrator_fee_bps", 0, 65535),
-    integrator_fee_recipient: optionalString(parsed, "integrator_fee_recipient"),
-    deposit_deadline: requireString(parsed, "deposit_deadline"),
-    commitment,
-  };
-}
-
-function checkExpectedTerms(expected: ExpectedOrderTerms, p: OrderCommitmentPayload): void {
-  if (typeof expected !== "object" || expected === null) {
-    throw new Error("expected trade terms must be provided for deposit verification");
-  }
-  if (expected.quote_id !== undefined && expected.quote_id !== null && expected.quote_id !== p.quote_id) {
-    throw new Error("expected trade term 'quote_id' mismatch");
-  }
-  if (expected.order_id !== undefined && expected.order_id !== null && expected.order_id !== p.order_id) {
-    throw new Error("expected trade term 'order_id' mismatch");
-  }
-  if (expected.format !== p.format) {
-    throw new Error("expected trade term 'format' mismatch");
-  }
-  if (expected.from !== p.from) {
-    throw new Error("expected trade term 'from' mismatch");
-  }
-  if (expected.to !== p.to) {
-    throw new Error("expected trade term 'to' mismatch");
-  }
-  if (expected.amount_in !== p.amount_in) {
-    throw new Error("expected trade term 'amount_in' mismatch");
-  }
-  if (expected.to_address !== p.to_address) {
-    throw new Error("expected trade term 'to_address' mismatch");
-  }
-  if ((expected.refund_address ?? null) !== p.refund_address) {
-    throw new Error("expected trade term 'refund_address' mismatch");
-  }
-  if ((expected.integrator_fee_bps ?? null) !== p.integrator_fee_bps) {
-    throw new Error("expected trade term 'integrator_fee_bps' mismatch");
-  }
-  if ((expected.integrator_fee_recipient ?? null) !== p.integrator_fee_recipient) {
-    throw new Error("expected trade term 'integrator_fee_recipient' mismatch");
-  }
-}
-
-function checkOuterOrderFields(
-  order: OrderResponse,
-  p: OrderCommitmentPayload,
-  forDeposit: boolean,
-): void {
-  const checkStr = (field: string, outer: unknown, signed: string): void => {
-    if (typeof outer !== "string" || outer !== signed) {
-      throw new Error(`order response field '${field}' mismatch`);
-    }
-  };
-
-  checkStr("id", order.id, p.order_id);
-  checkStr("quote_id", order.quote_id, p.quote_id);
-  checkStr("format", order.format, p.format);
-  checkStr("deposit_address", order.deposit_address, p.deposit_address);
-  checkStr("from", order.from, p.from);
-  checkStr("to", order.to, p.to);
-  checkStr("amount_in", order.amount_in, p.amount_in);
-  checkStr("to_address", order.to_address, p.to_address);
-
-  const outerRefund = order.refund_address ?? null;
-  if (outerRefund !== null && typeof outerRefund !== "string") {
-    throw new Error("order response field 'refund_address' must be string or null");
-  }
-  if ((forDeposit || p.refund_address !== null) && outerRefund !== p.refund_address) {
-    throw new Error("order response field 'refund_address' mismatch");
-  }
-
-  const outerFeeBps = order.integrator_fee_bps ?? null;
-  if (outerFeeBps !== null && (typeof outerFeeBps !== "number" || !Number.isInteger(outerFeeBps))) {
-    throw new Error("order response field 'integrator_fee_bps' must be integer or null");
-  }
-  if (outerFeeBps !== p.integrator_fee_bps) {
-    throw new Error("order response field 'integrator_fee_bps' mismatch");
-  }
-
-  const outerFeeRecipient = order.integrator_fee_recipient ?? null;
-  if (outerFeeRecipient !== null && typeof outerFeeRecipient !== "string") {
-    throw new Error("order response field 'integrator_fee_recipient' must be string or null");
-  }
-  if (outerFeeRecipient !== p.integrator_fee_recipient) {
-    throw new Error("order response field 'integrator_fee_recipient' mismatch");
-  }
-
-  if (typeof order.deposit_deadline !== "string") {
-    throw new Error("order response field 'deposit_deadline' must be string");
-  }
-  const outerDeadlineNs = parseRfc3339ToNanos(order.deposit_deadline, "deposit_deadline");
-  if (outerDeadlineNs !== p.deposit_deadline_ns) {
-    throw new Error("order response field 'deposit_deadline' mismatch");
-  }
-}
-
-function parseAndValidatePayload(
-  payloadJson: string,
-  certNotBeforeSec: bigint,
-  certNotAfterSec: bigint,
-): OrderCommitmentPayload {
-  const parsed = parseStrictJson(payloadJson);
-  if (!(parsed instanceof Map)) {
-    throw new Error("order commitment payload must be a JSON object");
-  }
-  for (const key of parsed.keys()) {
-    if (!ALLOWED_PAYLOAD_KEYS.has(key)) {
-      throw new Error(`unknown field '${key}' in order commitment payload`);
-    }
-  }
-
-  const version = requireInt(parsed, "version", 0, 0xffffffff);
-  if (version !== ORDER_COMMITMENT_VERSION) {
-    throw new Error(`unsupported order commitment version ${version}`);
-  }
-
-  const orderId = requireString(parsed, "order_id");
-  if (!CANONICAL_UUID_RE.test(orderId)) {
-    throw new Error("invalid UUID for 'order_id'");
-  }
-  const quoteId = requireString(parsed, "quote_id");
-  if (!CANONICAL_UUID_RE.test(quoteId)) {
-    throw new Error("invalid UUID for 'quote_id'");
-  }
-
-  const formatStr = requireString(parsed, "format");
-  if (formatStr !== "raw" && formatStr !== "formatted") {
-    throw new Error(`invalid format '${formatStr}'`);
-  }
-  const format: AmountFormat = formatStr;
-
-  const depositAddress = requireNonEmptyString(parsed, "deposit_address");
-  const from = requireNonEmptyString(parsed, "from");
-  const to = requireNonEmptyString(parsed, "to");
-  const amountIn = requireString(parsed, "amount_in");
-  validateAmountIn(amountIn, format);
-  const toAddress = requireNonEmptyString(parsed, "to_address");
-
-  const refundAddress = optionalString(parsed, "refund_address");
-  if (refundAddress !== null && refundAddress.length === 0) {
-    throw new Error("order commitment field 'refund_address' must not be empty");
-  }
-
-  const integratorFeeBps = optionalInt(parsed, "integrator_fee_bps", 0, 65535);
-  const integratorFeeRecipient = optionalString(parsed, "integrator_fee_recipient");
-
-  const feeConsistent =
-    (integratorFeeBps === null && integratorFeeRecipient === null) ||
-    (integratorFeeBps !== null &&
-      integratorFeeBps > 0 &&
-      integratorFeeRecipient !== null &&
-      integratorFeeRecipient.length > 0);
-  if (!feeConsistent) {
-    throw new Error(
-      "integrator_fee_bps and integrator_fee_recipient must both be set (with bps > 0) or both be absent",
+  opts: { root?: RootCert; now?: TimestampInput } = {},
+): OrderPayload {
+  return run(() => {
+    const root = unwrapRoot(opts.root ?? prodRootCert());
+    guard(Boolean(commitment) && typeof commitment === "object", "commitment must be an object");
+    guard(Boolean(expected) && typeof expected === "object", "expected order terms required");
+    const nowNs = toNowNs(opts.now ?? new Date());
+    const nowSec = nowNs / NS_PER_SEC - (nowNs < 0n && nowNs % NS_PER_SEC !== 0n ? 1n : 0n);
+    const { algorithm, certificate_chain, payload, signature } = commitment;
+    guard(
+      typeof algorithm === "string" &&
+        typeof certificate_chain === "string" &&
+        typeof payload === "string" &&
+        typeof signature === "string",
+      "commitment fields must be strings",
     );
+    guard(payload.length <= MAX_PAYLOAD && signature.length <= MAX_SIG_B64, "input too large");
+    guard(payload.isWellFormed(), "payload contains unpaired UTF-16 surrogate");
+    const payloadBytes = ENC.encode(payload);
+    guard(payloadBytes.length <= MAX_PAYLOAD, "payload too large");
+    guard(algorithm === ALGORITHM, "unsupported algorithm");
+
+    const leaf = verifyChain(root, certificate_chain, nowSec);
+    const sig = decodeB64(signature);
+    guard(sig.length === 3309, "invalid signature length");
+    guard(ml_dsa65.verify(sig, concatBytes(PREFIX_BYTES, payloadBytes), leaf.pk), "bad signature");
+    const p = parsePayload(payload);
+    const matches =
+      (expected.quote_id == null || expected.quote_id === p.quote_id) &&
+      (expected.order_id == null || expected.order_id === p.order_id) &&
+      expected.format === p.format &&
+      expected.from === p.from &&
+      expected.to === p.to &&
+      expected.amount_in === p.amount_in &&
+      expected.to_address === p.to_address &&
+      (expected.refund_address ?? null) === p.refund_address &&
+      (expected.integrator_fee_bps ?? null) === p.integrator_fee_bps &&
+      (expected.integrator_fee_recipient ?? null) === p.integrator_fee_recipient;
+    guard(matches, "signed payload does not match expected order terms");
+    guard(nowNs < p.deposit_deadline_ns, "deposit deadline passed");
+    return p;
+  });
+}
+
+// --- Minimal DER + X.509 v3 (pure JS; no WebCrypto ML-DSA-65 dependency) ---
+
+interface Tlv {
+  tag: number;
+  raw: Uint8Array;
+  val: Uint8Array;
+  end: number;
+}
+
+function tlv(b: Uint8Array, off = 0): Tlv {
+  guard(off + 2 <= b.length, "DER truncated");
+  const tag = b[off]!;
+  const lb = b[off + 1]!;
+  guard((tag & 0x1f) !== 0x1f && lb !== 0x80, "DER unsupported tag/length");
+  let len = lb;
+  let p = off + 2;
+  if (lb > 0x7f) {
+    const n = lb & 0x7f;
+    guard(n <= 4 && p + n <= b.length && b[p] !== 0, "DER non-minimal length");
+    len = 0;
+    for (let i = 0; i < n; i++) len = len * 256 + b[p++]!;
+    guard(len >= 128, "DER non-minimal length");
   }
+  guard(p + len <= b.length, "DER overrun");
+  return { tag, raw: b.subarray(off, p + len), val: b.subarray(p, p + len), end: p + len };
+}
 
-  const depositDeadlineRaw = requireString(parsed, "deposit_deadline");
-  const depositDeadlineNs = parseRfc3339ToNanos(depositDeadlineRaw, "deposit_deadline");
+function exact(b: Uint8Array, tag: number): Tlv {
+  const e = tlv(b);
+  guard(e.tag === tag && e.end === b.length, "unexpected DER element");
+  return e;
+}
 
-  const signedAtRaw = requireString(parsed, "signed_at");
-  const signedAtNs = parseRfc3339ToNanos(signedAtRaw, "signed_at");
-
-  const certNbNs = certNotBeforeSec * 1_000_000_000n;
-  const certNaNs = certNotAfterSec * 1_000_000_000n;
-  if (signedAtNs < certNbNs || signedAtNs > certNaNs) {
-    throw new Error("commitment signed_at is outside delegation cert validity window");
+function kids(e: Tlv, tag = 0x30): Tlv[] {
+  guard(e.tag === tag, "unexpected DER container");
+  const out: Tlv[] = [];
+  for (let p = 0; p < e.val.length;) {
+    const c = tlv(e.val, p);
+    out.push(c);
+    p = c.end;
   }
+  return out;
+}
 
+function nonNegInt(e: Tlv): number {
+  const v = e.val;
+  guard(e.tag === 0x02 && v.length > 0 && (v[0]! & 0x80) === 0, "invalid DER integer");
+  let n = 0;
+  for (const byte of v) {
+    n = n * 256 + byte;
+    guard(Number.isSafeInteger(n), "DER integer overflow");
+  }
+  return n;
+}
+
+function derTime(e: Tlv): bigint {
+  const s = LATIN1.decode(e.val);
+  const full =
+    e.tag === 0x17 && s.length === 13
+      ? (Number(s.slice(0, 2)) >= 50 ? "19" : "20") + s
+      : e.tag === 0x18 && s.length === 15
+        ? s
+        : fail("invalid X.509 time");
+  guard(/^\d{14}Z$/.test(full), "invalid X.509 time");
+  return utcSecs(
+    +full.slice(0, 4),
+    +full.slice(4, 6),
+    +full.slice(6, 8),
+    +full.slice(8, 10),
+    +full.slice(10, 12),
+    +full.slice(12, 14),
+  );
+}
+
+function parseCert(der: Uint8Array): ParsedCert {
+  guard(der.length <= MAX_CERT_DER, "cert DER too large");
+  const top = kids(exact(der, 0x30));
+  guard(top.length === 3 && eq(top[1]!.raw, ALG_DER), "expected ML-DSA-65 Certificate");
+  guard(hasPrefix(top[2]!.raw, SIG_PREFIX) && top[2]!.raw.length === 3314, "invalid cert sig");
+  const f = kids(top[0]!);
+  guard(f.length >= 7 && eq(f[0]!.raw, V3_DER) && eq(f[2]!.raw, ALG_DER), "invalid TBS");
+  guard(f[1]!.tag === 0x02 && f[3]!.tag === 0x30 && f[5]!.tag === 0x30, "invalid TBS");
+  const val = kids(f[4]!);
+  guard(val.length === 2, "invalid validity");
+  const notBefore = derTime(val[0]!);
+  const notAfter = derTime(val[1]!);
+  guard(notBefore < notAfter, "notBefore >= notAfter");
+  guard(hasPrefix(f[6]!.raw, SPKI_PREFIX) && f[6]!.raw.length === 1974, "invalid ML-DSA-65 SPKI");
+
+  let idx = 7;
+  if (idx < f.length && f[idx]!.tag === 0x81) idx++;
+  if (idx < f.length && f[idx]!.tag === 0x82) idx++;
+  const extWrap = idx < f.length && f[idx]!.tag === 0xa3 ? f[idx++]! : null;
+  guard(idx === f.length, "unexpected trailing TBSCertificate field");
+
+  let ca = false;
+  let pathLen: number | null = null;
+  let ku: number | null = null;
+  let hasSignerSan = false;
+  let ekuAllowsServer = true;
+  if (extWrap) {
+    const inner = kids(extWrap, 0xa3);
+    guard(inner.length === 1, "invalid extensions wrapper");
+    const seen = new Set<string>();
+    for (const ex of kids(inner[0]!)) {
+      const ef = kids(ex);
+      guard((ef.length === 2 || ef.length === 3) && ef[0]!.tag === 0x06, "invalid extension");
+      const oid = bytesToHex(ef[0]!.val);
+      guard(!seen.has(oid), "duplicate extension OID");
+      seen.add(oid);
+      const crit = ef.length === 3;
+      if (crit) guard(eq(ef[1]!.raw, CRIT_DER), "invalid critical flag");
+      const ev = ef[ef.length - 1]!;
+      guard(ev.tag === 0x04, "extnValue must be OCTET STRING");
+      if (oid === OID_BC) {
+        const bk = kids(exact(ev.val, 0x30));
+        let i = 0;
+        if (i < bk.length && bk[i]!.tag === 0x01) {
+          guard(eq(bk[i++]!.raw, CRIT_DER), "invalid BasicConstraints cA");
+          ca = true;
+        }
+        if (i < bk.length && bk[i]!.tag === 0x02) pathLen = nonNegInt(bk[i++]!);
+        guard(i === bk.length, "invalid BasicConstraints");
+      } else if (oid === OID_KU) {
+        const bs = exact(ev.val, 0x03).val;
+        const unused = bs[0] ?? 8;
+        guard(unused <= 7, "invalid KeyUsage");
+        ku = bs[1] ?? 0;
+      } else if (oid === OID_SAN) {
+        hasSignerSan = kids(exact(ev.val, 0x30)).some(
+          (g) => g.tag === 0x82 && LATIN1.decode(g.val) === SIGNER_SAN_DNS,
+        );
+      } else if (oid === OID_EKU) {
+        ekuAllowsServer = kids(exact(ev.val, 0x30)).some(
+          (g) => g.tag === 0x06 && bytesToHex(g.val) === OID_SERVER_AUTH,
+        );
+      } else {
+        guard(!crit, "unrecognized critical extension");
+      }
+    }
+  }
   return {
-    version,
-    order_id: orderId,
-    quote_id: quoteId,
-    format,
-    deposit_address: depositAddress,
-    from,
-    to,
-    amount_in: amountIn,
-    to_address: toAddress,
-    refund_address: refundAddress,
-    integrator_fee_bps: integratorFeeBps,
-    integrator_fee_recipient: integratorFeeRecipient,
-    deposit_deadline: formatNanosAsRfc3339(depositDeadlineNs),
-    deposit_deadline_ns: depositDeadlineNs,
-    signed_at: formatNanosAsRfc3339(signedAtNs),
-    signed_at_ns: signedAtNs,
+    tbs: top[0]!.raw,
+    issuer: f[3]!.raw,
+    subject: f[5]!.raw,
+    pk: f[6]!.raw.subarray(SPKI_PREFIX.length),
+    sig: top[2]!.raw.subarray(SIG_PREFIX.length),
+    notBefore,
+    notAfter,
+    ca,
+    pathLen,
+    ku,
+    hasSignerSan,
+    ekuAllowsServer,
   };
 }
 
-function requireString(obj: Map<string, StrictJsonValue>, key: string): string {
-  const v = obj.get(key);
-  if (typeof v !== "string") {
-    throw new Error(`field '${key}' must be a string`);
-  }
-  return v;
-}
-
-function requireNonEmptyString(obj: Map<string, StrictJsonValue>, key: string): string {
-  const v = requireString(obj, key);
-  if (v.length === 0) {
-    throw new Error(`order commitment field '${key}' must not be empty`);
-  }
-  return v;
-}
-
-function optionalString(obj: Map<string, StrictJsonValue>, key: string): string | null {
-  const v = obj.get(key);
-  if (v === undefined || v === null) return null;
-  if (typeof v !== "string") {
-    throw new Error(`field '${key}' must be a string or null`);
-  }
-  return v;
-}
-
-function requireInt(obj: Map<string, StrictJsonValue>, key: string, min: number, max: number): number {
-  const v = obj.get(key);
-  if (!isStrictNumber(v) || !v.isIntToken || !Number.isSafeInteger(v.value) || v.value < min || v.value > max) {
-    throw new Error(`field '${key}' must be an integer in ${min}..=${max}`);
-  }
-  return v.value;
-}
-
-function optionalInt(
-  obj: Map<string, StrictJsonValue>,
-  key: string,
-  min: number,
-  max: number,
-): number | null {
-  const v = obj.get(key);
-  if (v === undefined || v === null) return null;
-  if (!isStrictNumber(v) || !v.isIntToken || !Number.isSafeInteger(v.value) || v.value < min || v.value > max) {
-    throw new Error(`field '${key}' must be an integer in ${min}..=${max} or null`);
-  }
-  return v.value;
-}
-
-function validateAmountIn(amountIn: string, format: AmountFormat): void {
-  let valid = false;
-  if (format === "raw") {
-    valid =
-      /^[1-9][0-9]*$/.test(amountIn) &&
-      (amountIn.length < U256_MAX_DECIMAL.length ||
-        (amountIn.length === U256_MAX_DECIMAL.length && amountIn <= U256_MAX_DECIMAL));
-  } else {
-    valid = /^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/.test(amountIn) && /[1-9]/.test(amountIn);
-  }
-  if (!valid) {
-    throw new Error(`invalid order amount_in '${amountIn}' for format '${format}'`);
-  }
-}
-
-const MIN_UTC_EPOCH_SECS = calendarToEpochSeconds(1, 1, 1, 0, 0, 0);
-const MAX_UTC_EPOCH_SECS = calendarToEpochSeconds(9999, 12, 31, 23, 59, 59);
-
-/**
- * Strictly parses an RFC 3339 timestamp per SPEC §6.1 into exact UTC nanoseconds.
- */
-export function parseRfc3339ToNanos(s: string, field: string = "timestamp"): bigint {
-  const m = /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,9}))?(Z|([+-])([0-9]{2}):([0-9]{2}))$/.exec(
-    s,
+function verifyChain(root: ParsedCert, chainPem: string, nowSec: bigint): ParsedCert {
+  const certs = parsePem(chainPem, MAX_CHAIN_LEN).map(parseCert);
+  const leaf = certs[0]!;
+  guard(
+    !leaf.ca &&
+      leaf.hasSignerSan &&
+      leaf.ekuAllowsServer &&
+      (leaf.ku === null || (leaf.ku & KU_DIGITAL_SIG) !== 0),
+    "invalid leaf certificate",
   );
-  if (m === null) {
-    throw new Error(`invalid RFC 3339 timestamp for '${field}': '${s}'`);
-  }
-  const year = Number(m[1]);
-  const month = Number(m[2]);
-  const day = Number(m[3]);
-  const hour = Number(m[4]);
-  const minute = Number(m[5]);
-  const second = Number(m[6]);
-  const fracStr = m[7];
-  const tz = m[8] as string;
-
-  let offsetSecs = 0n;
-  if (tz !== "Z") {
-    const sign = m[9] === "+" ? 1n : -1n;
-    const oh = Number(m[10]);
-    const om = Number(m[11]);
-    if (oh > 23 || om > 59) {
-      throw new Error(`invalid RFC 3339 offset for '${field}': '${s}'`);
+  guard(nowSec >= root.notBefore && nowSec <= root.notAfter, "root certificate not active");
+  const pool = certs.slice(1);
+  const chain: ParsedCert[] = [leaf];
+  let cur = leaf;
+  while (chain.length <= MAX_CHAIN_LEN) {
+    guard(nowSec >= cur.notBefore && nowSec <= cur.notAfter, "certificate not active at now");
+    if (eq(cur.issuer, root.subject) && ml_dsa65.verify(cur.sig, cur.tbs, root.pk)) {
+      let rem = root.pathLen;
+      for (let i = chain.length - 1; i >= 1; i--) {
+        const ic = chain[i]!;
+        guard(rem !== 0 && ic.ca && ic.ekuAllowsServer, "invalid intermediate certificate");
+        guard(ic.ku === null || (ic.ku & KU_CERT_SIGN) !== 0, "intermediate missing keyCertSign");
+        const dec = rem !== null ? rem - 1 : null;
+        rem = dec !== null && ic.pathLen !== null ? Math.min(dec, ic.pathLen) : (dec ?? ic.pathLen);
+      }
+      return leaf;
     }
-    offsetSecs = sign * BigInt(oh * 3600 + om * 60);
+    const nextIdx = pool.findIndex(
+      (p) =>
+        !chain.includes(p) && eq(cur.issuer, p.subject) && ml_dsa65.verify(cur.sig, cur.tbs, p.pk),
+    );
+    guard(nextIdx !== -1, "certificate signed by unknown authority");
+    cur = pool[nextIdx]!;
+    chain.push(cur);
   }
-
-  const baseSecs = calendarToEpochSeconds(year, month, day, hour, minute, second) - offsetSecs;
-  if (baseSecs < MIN_UTC_EPOCH_SECS || baseSecs > MAX_UTC_EPOCH_SECS) {
-    throw new Error(`RFC 3339 UTC year out of 0001..=9999 range for '${field}': '${s}'`);
-  }
-  const nanos = fracStr !== undefined ? BigInt(fracStr.padEnd(9, "0")) : 0n;
-  return baseSecs * 1_000_000_000n + nanos;
+  fail("certificate chain too long");
 }
 
-export function formatNanosAsRfc3339(epochNs: bigint): string {
-  const BILLION = 1_000_000_000n;
-  let secs = epochNs / BILLION;
-  let nanos = epochNs % BILLION;
-  if (nanos < 0n) {
-    nanos += BILLION;
-    secs -= 1n;
-  }
-  let days = secs / 86400n;
-  let rem = secs % 86400n;
-  if (rem < 0n) {
-    rem += 86400n;
-    days -= 1n;
-  }
-  const hour = Number(rem / 3600n);
-  const minute = Number((rem % 3600n) / 60n);
-  const second = Number(rem % 60n);
+// --- Payload, PEM, Base64, RFC 3339 ---
 
-  const z = days + 719468n;
-  const era = (z >= 0n ? z : z - 146096n) / 146097n;
-  const doe = z - era * 146097n;
-  const yoe = (doe - doe / 1460n + doe / 36524n - doe / 146096n) / 365n;
-  const y = yoe + era * 400n;
-  const doy = doe - (365n * yoe + yoe / 4n - yoe / 100n);
-  const mp = (5n * doy + 2n) / 153n;
-  const day = Number(doy - (153n * mp + 2n) / 5n + 1n);
-  const month = Number(mp + (mp < 10n ? 3n : -9n));
-  const year = Number(y + (month <= 2 ? 1n : 0n));
-
-  const pad = (n: number, w: number): string => String(n).padStart(w, "0");
-  let base = `${pad(year, 4)}-${pad(month, 2)}-${pad(day, 2)}T${pad(hour, 2)}:${pad(minute, 2)}:${pad(second, 2)}`;
-  if (nanos !== 0n) {
-    const frac = String(nanos).padStart(9, "0").replace(/0+$/, "");
-    const padded = frac.length <= 3 ? frac.padEnd(3, "0") : frac.length <= 6 ? frac.padEnd(6, "0") : frac.padEnd(9, "0");
-    base += `.${padded}`;
-  }
-  return `${base}Z`;
+function parsePayload(s: string): OrderPayload {
+  const raw = JSON.parse(s) as unknown;
+  guard(Boolean(raw) && typeof raw === "object" && !Array.isArray(raw), "expected JSON object");
+  const obj = raw as Record<string, unknown>;
+  for (const k of Object.keys(obj)) guard(PAYLOAD_KEYS.has(k), "unknown payload field");
+  guard(obj["version"] === 1, "unsupported version");
+  const req = (k: (typeof REQ_KEYS)[number]): string => {
+    const v = obj[k];
+    guard(typeof v === "string" && v.length > 0, `invalid ${k}`);
+    return v;
+  };
+  const format = req("format");
+  guard(format === "raw" || format === "formatted", "invalid format");
+  const refund_address = obj["refund_address"] ?? null;
+  const bps = obj["integrator_fee_bps"] ?? null;
+  const recip = obj["integrator_fee_recipient"] ?? null;
+  guard(refund_address === null || typeof refund_address === "string", "invalid refund_address");
+  guard(
+    bps === null || (typeof bps === "number" && Number.isInteger(bps) && bps >= 0 && bps <= 65535),
+    "invalid integrator_fee_bps",
+  );
+  guard(recip === null || typeof recip === "string", "invalid integrator_fee_recipient");
+  const deposit_deadline = req("deposit_deadline");
+  const signed_at = req("signed_at");
+  return {
+    version: 1,
+    order_id: req("order_id"),
+    quote_id: req("quote_id"),
+    format,
+    deposit_address: req("deposit_address"),
+    from: req("from"),
+    to: req("to"),
+    amount_in: req("amount_in"),
+    to_address: req("to_address"),
+    refund_address,
+    integrator_fee_bps: bps,
+    integrator_fee_recipient: recip,
+    deposit_deadline,
+    deposit_deadline_ns: parseRfc3339Ns(deposit_deadline),
+    signed_at,
+    signed_at_ns: parseRfc3339Ns(signed_at),
+  };
 }
 
-function normalizeNowToNanos(now: TimestampInput): bigint {
-  if (typeof now === "bigint") {
-    return now;
-  }
-  if (typeof now === "string") {
-    return parseRfc3339ToNanos(now, "now");
-  }
-  if (now instanceof Date) {
-    const ms = now.getTime();
-    if (!Number.isFinite(ms)) {
-      throw new Error("invalid Date for 'now'");
-    }
-    return BigInt(ms) * 1_000_000n;
-  }
-  throw new Error("invalid type for 'now'");
+function decodeB64(s: string): Uint8Array {
+  guard(!/\s/.test(s), "whitespace in base64");
+  const bin = atob(s);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
 }
 
-function wrapError(err: unknown): CommitmentVerificationError {
-  if (err instanceof CommitmentVerificationError) return err;
-  if (err instanceof Error) return new CommitmentVerificationError(err.message);
-  return new CommitmentVerificationError(String(err));
+function parsePem(pem: string, max: number): Uint8Array[] {
+  guard(typeof pem === "string" && pem.length <= MAX_CHAIN_PEM, "invalid PEM");
+  const out: Uint8Array[] = [];
+  for (const m of pem.matchAll(PEM_BLOCK_RE)) {
+    guard(out.length < max, "too many PEM blocks");
+    const der = decodeB64(m[1]!.replace(/[\r\n]/g, ""));
+    guard(der.length <= MAX_CERT_DER, "cert DER too large");
+    out.push(der);
+  }
+  guard(out.length > 0, "empty PEM");
+  return out;
+}
+
+function utcSecs(y: number, mo: number, d: number, h: number, mi: number, se: number): bigint {
+  guard(y >= 1 && y <= 9999 && mo >= 1 && mo <= 12 && h <= 23 && mi <= 59 && se <= 59, "bad date");
+  const dt = new Date(0);
+  dt.setUTCFullYear(y, mo - 1, d);
+  dt.setUTCHours(h, mi, se, 0);
+  guard(
+    dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d,
+    "bad date",
+  );
+  return BigInt(Math.trunc(dt.getTime() / 1000));
+}
+
+export function parseRfc3339Ns(s: string): bigint {
+  const m = RFC3339_RE.exec(s);
+  guard(m !== null, "invalid RFC 3339");
+  let off = 0n;
+  if (m[8] !== "Z" && m[8] !== "z") {
+    const oh = +m[10]!;
+    const om = +m[11]!;
+    guard(oh <= 23 && om <= 59, "invalid offset");
+    off = BigInt(oh * 3600 + om * 60) * (m[9] === "+" ? 1n : -1n);
+  }
+  const secs = utcSecs(+m[1]!, +m[2]!, +m[3]!, +m[4]!, +m[5]!, +m[6]!) - off;
+  return secs * NS_PER_SEC + BigInt((m[7] ?? "").padEnd(9, "0"));
+}
+
+function toNowNs(now: TimestampInput): bigint {
+  if (typeof now === "bigint") return now;
+  if (typeof now === "string") return parseRfc3339Ns(now);
+  if (now instanceof Date && Number.isFinite(now.getTime()))
+    return BigInt(now.getTime()) * 1_000_000n;
+  fail("invalid now");
+}
+
+function eq(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && a.every((x, i) => x === b[i]);
+}
+function hasPrefix(a: Uint8Array, p: Uint8Array): boolean {
+  return a.length >= p.length && p.every((x, i) => a[i] === x);
+}
+function fail(msg: string): never {
+  throw new VerificationError(msg);
+}
+function guard(cond: unknown, msg: string): asserts cond {
+  if (!cond) fail(msg);
+}
+function run<T>(fn: () => T): T {
+  try {
+    return fn();
+  } catch (e) {
+    throw e instanceof VerificationError
+      ? e
+      : new VerificationError(e instanceof Error ? e.message : String(e));
+  }
 }

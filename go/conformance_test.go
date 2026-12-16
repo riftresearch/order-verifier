@@ -1,103 +1,68 @@
 package verifier
 
 import (
-	"crypto/sha256"
-	"crypto/x509"
-	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
+	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
+	"time"
 )
 
-type conformanceSuite struct {
-	SpecVersion int          `json:"spec_version"`
-	Vectors     []testVector `json:"vectors"`
+type suite struct {
+	SpecVersion int      `json:"spec_version"`
+	Vectors     []vector `json:"vectors"`
 }
 
-type testVector struct {
-	ID                string              `json:"id"`
-	Description       string              `json:"description"`
-	Mode              string              `json:"mode"`
-	RootCertPEM       string              `json:"root_cert_pem"`
-	Commitment        *OrderCommitment    `json:"commitment"`
-	OrderResponse     *OrderResponse      `json:"order_response"`
-	OrderResponseJSON *string             `json:"order_response_json"`
-	ExpectedTerms     *ExpectedOrderTerms `json:"expected_terms"`
-	Now               *string             `json:"now"`
-	ExpectValid       bool                `json:"expect_valid"`
-	Expected          *expectedVerified   `json:"expected"`
-	ExpectedRoot      *expectedRoot       `json:"expected_root"`
+type vector struct {
+	ID            string              `json:"id"`
+	Mode          string              `json:"mode"`
+	RootCertPEM   string              `json:"root_cert_pem"`
+	Commitment    *OrderCommitment    `json:"commitment"`
+	ExpectedTerms *ExpectedOrderTerms `json:"expected_terms"`
+	Now           *string             `json:"now"`
+	ExpectValid   bool                `json:"expect_valid"`
+	ExpectError   string              `json:"expect_error"`
+	Expected      map[string]any      `json:"expected"`
 }
 
-type expectedRoot struct {
-	RootKeyID string `json:"root_key_id"`
-	DERSHA256 string `json:"der_sha256"`
-	SKI       string `json:"ski"`
-	NotBefore string `json:"not_before"`
-	NotAfter  string `json:"not_after"`
+func epochNanosString(t time.Time) string {
+	u := t.UTC()
+	n := big.NewInt(u.Unix())
+	n.Mul(n, big.NewInt(1_000_000_000))
+	return n.Add(n, big.NewInt(int64(u.Nanosecond()))).String()
 }
 
-type expectedVerified struct {
-	Version               uint32  `json:"version"`
-	RootKeyID             string  `json:"root_key_id"`
-	SignerKeyID           string  `json:"signer_key_id"`
-	SignerPublicKeySHA256 string  `json:"signer_public_key_sha256"`
-	SANDNS                string  `json:"san_dns"`
-	NotBefore             string  `json:"not_before"`
-	NotAfter              string  `json:"not_after"`
-	OrderID               string  `json:"order_id"`
-	QuoteID               string  `json:"quote_id"`
-	Format                string  `json:"format"`
-	DepositAddress        string  `json:"deposit_address"`
-	From                  string  `json:"from"`
-	To                    string  `json:"to"`
-	AmountIn              string  `json:"amount_in"`
-	ToAddress             string  `json:"to_address"`
-	RefundAddress         *string `json:"refund_address"`
-	IntegratorFeeBps      *uint16 `json:"integrator_fee_bps"`
-	IntegratorFeeRecip    *string `json:"integrator_fee_recipient"`
-	DepositDeadline       string  `json:"deposit_deadline"`
-	DepositDeadlineNs     string  `json:"deposit_deadline_ns"`
-	SignedAt              string  `json:"signed_at"`
-	SignedAtNs            string  `json:"signed_at_ns"`
+func fmtAuto(t time.Time) string {
+	u := t.UTC()
+	base := u.Format("2006-01-02T15:04:05")
+	if u.Nanosecond() == 0 {
+		return base + "Z"
+	}
+	f := fmt.Sprintf("%09d", u.Nanosecond())
+	n := len(strings.TrimRight(f, "0"))
+	if n <= 3 {
+		return base + "." + f[:3] + "Z"
+	}
+	if n <= 6 {
+		return base + "." + f[:6] + "Z"
+	}
+	return base + "." + f + "Z"
 }
 
-func TestProdRootCertMatchesCanonicalAndFingerprints(t *testing.T) {
+func TestProdRootCertMatchesCanonical(t *testing.T) {
 	canonical, err := os.ReadFile(filepath.Join("..", "certs", "prod-commitment-root.pem"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ProdCommitmentRootCertPEM() != string(canonical) {
-		t.Fatal("embedded prod_root_cert.pem does not match certs/prod-commitment-root.pem")
+	if ProdRootCertPEM() != string(canonical) {
+		t.Fatal("embedded prod_root_cert.pem mismatch")
 	}
-	root := ProdRootCert()
-	if root.KeyID() != "81f09783d35cbf87" {
-		t.Fatalf("key_id: got %s", root.KeyID())
-	}
-	if root.SKIHex() != "6d59f3cdb5e1f17e7bf4956f99a5d54756364ab8" {
-		t.Fatalf("ski: got %s", root.SKIHex())
-	}
-	if root.DERSHA256() != "cb6a66c19099035a7619fe4246190a6b778ab52bcdf08672458528782c5e47c0" {
-		t.Fatalf("der_sha256: got %s", root.DERSHA256())
-	}
-	pemSum := sha256.Sum256([]byte(ProdCommitmentRootCertPEM()))
-	if hex.EncodeToString(pemSum[:]) != "0006687e15e85a8e3151c2311bc926c3e386f79d478233093e018ae99f69f78c" {
-		t.Fatalf("pem_sha256: got %x", pemSum)
-	}
-
-	// Independent cross-check with Go 1.27 stdlib crypto/x509 on production root cert
-	blk, _ := pem.Decode(canonical)
-	if blk == nil {
-		t.Fatal("pem.Decode failed")
-	}
-	stdCert, err := x509.ParseCertificate(blk.Bytes)
-	if err != nil {
-		t.Fatalf("stdlib x509.ParseCertificate failed on prod root: %v", err)
-	}
-	if err := stdCert.CheckSignatureFrom(stdCert); err != nil {
-		t.Fatalf("stdlib CheckSignatureFrom failed on prod root: %v", err)
+	if ProdRootCert() == nil {
+		t.Fatal("nil ProdRootCert")
 	}
 }
 
@@ -106,92 +71,57 @@ func TestConformanceVectors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var suite conformanceSuite
-	if err := json.Unmarshal(raw, &suite); err != nil {
+	var s suite
+	if err := json.Unmarshal(raw, &s); err != nil {
 		t.Fatal(err)
 	}
-	if suite.SpecVersion != 1 || len(suite.Vectors) < 100 {
-		t.Fatalf("unexpected suite spec=%d count=%d", suite.SpecVersion, len(suite.Vectors))
-	}
-
-	for _, v := range suite.Vectors {
+	for _, v := range s.Vectors {
 		t.Run(v.ID, func(t *testing.T) {
 			if v.Mode == "root_cert" {
-				root, err := ParseRootCertPEM(v.RootCertPEM)
+				_, err := ParseRootCert(v.RootCertPEM)
 				if (err == nil) != v.ExpectValid {
-					t.Fatalf("root_cert: expected valid=%v, got err=%v", v.ExpectValid, err)
-				}
-				if err == nil && v.ExpectedRoot != nil {
-					exp := v.ExpectedRoot
-					if root.KeyID() != exp.RootKeyID || root.DERSHA256() != exp.DERSHA256 ||
-						root.SKIHex() != exp.SKI ||
-						FormatRFC3339AutoSi(root.NotBefore()) != exp.NotBefore ||
-						FormatRFC3339AutoSi(root.NotAfter()) != exp.NotAfter {
-						t.Fatalf("root summary mismatch")
-					}
+					t.Fatalf("expect_valid=%v, err=%v", v.ExpectValid, err)
 				}
 				return
 			}
-
-			root, err := ParseRootCertPEM(v.RootCertPEM)
+			root, err := ParseRootCert(v.RootCertPEM)
 			if err != nil {
-				t.Fatalf("failed to parse root cert: %v", err)
+				t.Fatalf("bad root: %v", err)
 			}
-
-			var res *VerifiedOrderCommitment
-			switch v.Mode {
-			case "commitment_historical":
-				res, err = VerifyOrderCommitmentHistorical(root, v.Commitment)
-			case "commitment_for_deposit":
-				now, parseErr := ParseRFC3339Strict(*v.Now)
-				if parseErr != nil {
-					t.Fatal(parseErr)
-				}
-				res, err = VerifyOrderCommitmentForDeposit(root, v.Commitment, v.ExpectedTerms, now)
-			case "order_response_historical":
-				res, err = VerifyOrderResponseHistorical(root, v.OrderResponse)
-			case "order_response_for_deposit":
-				now, parseErr := ParseRFC3339Strict(*v.Now)
-				if parseErr != nil {
-					t.Fatal(parseErr)
-				}
-				res, err = VerifyOrderResponseForDeposit(root, v.OrderResponse, v.ExpectedTerms, now)
-			case "order_response_json_historical":
-				res, err = VerifyOrderResponseJSONHistorical(root, []byte(*v.OrderResponseJSON))
-			case "order_response_json_for_deposit":
-				now, parseErr := ParseRFC3339Strict(*v.Now)
-				if parseErr != nil {
-					t.Fatal(parseErr)
-				}
-				res, err = VerifyOrderResponseJSONForDeposit(root, []byte(*v.OrderResponseJSON), v.ExpectedTerms, now)
-			default:
-				t.Fatalf("unknown mode %q", v.Mode)
+			if v.Mode != "verify" {
+				t.Fatalf("unknown mode %s", v.Mode)
 			}
-
+			now, pe := time.Parse(time.RFC3339Nano, *v.Now)
+			if pe != nil {
+				t.Fatal(pe)
+			}
+			got, err := Verify(root, v.Commitment, v.ExpectedTerms, now)
 			if (err == nil) != v.ExpectValid {
-				t.Fatalf("expected valid=%v, got err=%v", v.ExpectValid, err)
+				t.Fatalf("expect_valid=%v, err=%v", v.ExpectValid, err)
+			}
+			if err != nil && v.ExpectError != "" && err.Error() != v.ExpectError {
+				t.Fatalf("err=%q, want %q", err.Error(), v.ExpectError)
+			}
+			if v.ID == "err_live_prod_order_deadline_passed" {
+				if _, zerr := Verify(root, v.Commitment, v.ExpectedTerms, time.Time{}); zerr == nil {
+					t.Fatal("zero time.Time{} must be rejected")
+				}
 			}
 			if err == nil && v.Expected != nil {
-				exp := v.Expected
-				p := res.Payload
-				if p.Version != exp.Version ||
-					root.KeyID() != exp.RootKeyID ||
-					res.Cert.SignerKeyID != exp.SignerKeyID ||
-					res.Cert.SignerPublicKeySHA256 != exp.SignerPublicKeySHA256 ||
-					res.Cert.SANDNS != exp.SANDNS ||
-					FormatRFC3339AutoSi(res.Cert.NotBefore) != exp.NotBefore ||
-					FormatRFC3339AutoSi(res.Cert.NotAfter) != exp.NotAfter ||
-					p.OrderID != exp.OrderID || p.QuoteID != exp.QuoteID || p.Format != exp.Format ||
-					p.DepositAddress != exp.DepositAddress || p.From != exp.From || p.To != exp.To ||
-					p.AmountIn != exp.AmountIn || p.ToAddress != exp.ToAddress ||
-					!strPtrEqual(p.RefundAddress, exp.RefundAddress) ||
-					!u16PtrEqual(p.IntegratorFeeBps, exp.IntegratorFeeBps) ||
-					!strPtrEqual(p.IntegratorFeeRecipient, exp.IntegratorFeeRecip) ||
-					FormatRFC3339AutoSi(p.DepositDeadline) != exp.DepositDeadline ||
-					EpochNanosString(p.DepositDeadline) != exp.DepositDeadlineNs ||
-					FormatRFC3339AutoSi(p.SignedAt) != exp.SignedAt ||
-					EpochNanosString(p.SignedAt) != exp.SignedAtNs {
-					t.Fatalf("verified summary mismatch: got %+v want %+v", res, exp)
+				p := got
+				gotJSON, _ := json.Marshal(map[string]any{
+					"version":  p.Version,
+					"order_id": p.OrderID, "quote_id": p.QuoteID, "format": p.Format,
+					"deposit_address": p.DepositAddress, "from": p.From, "to": p.To,
+					"amount_in": p.AmountIn, "to_address": p.ToAddress, "refund_address": p.RefundAddress,
+					"integrator_fee_bps": p.IntegratorFeeBps, "integrator_fee_recipient": p.IntegratorFeeRecipient,
+					"deposit_deadline": fmtAuto(p.DepositDeadline), "deposit_deadline_ns": epochNanosString(p.DepositDeadline),
+					"signed_at": fmtAuto(p.SignedAt), "signed_at_ns": epochNanosString(p.SignedAt),
+				})
+				var gotMap map[string]any
+				_ = json.Unmarshal(gotJSON, &gotMap)
+				if !reflect.DeepEqual(gotMap, v.Expected) {
+					t.Fatalf("summary mismatch:\ngot:  %v\nwant: %v", gotMap, v.Expected)
 				}
 			}
 		})

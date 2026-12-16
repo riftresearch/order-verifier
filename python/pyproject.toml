@@ -17,3 +17,6 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 rift_order_verifier = ["prod-commitment-root.pem", "py.typed"]
+
+[tool.ruff]
+line-length = 100
