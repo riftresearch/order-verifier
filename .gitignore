@@ -2,7 +2,7 @@
 rust/target/
 
 # TypeScript / Node
-ts/node_modules/
+node_modules/
 ts/dist/
 
 # Go build artifacts

@@ -24,6 +24,10 @@ Go, Rust, and Python delegate X.509 chain validation to their standard verifiers
 
 ### TypeScript
 
+```bash
+npm install github:riftresearch/order-verifier#v0.1.0
+```
+
 ```ts
 import { verify } from "@riftresearch/order-verifier";
 
@@ -55,6 +59,10 @@ const order = verify(commitment, {
 
 ### Go
 
+```bash
+go get github.com/riftresearch/order-verifier/go@v0.1.0
+```
+
 ```go
 import (
 	"time"
@@ -85,6 +93,10 @@ if err != nil {
 
 ### Rust
 
+```bash
+cargo add --git https://github.com/riftresearch/order-verifier --tag v0.1.0 rift-order-verifier
+```
+
 ```rust
 use chrono::Utc;
 use rift_order_verifier::{ExpectedOrderTerms, prod_root_cert, verify};
@@ -109,6 +121,10 @@ let order = verify(
 ```
 
 ### Python
+
+```bash
+uv add "rift-order-verifier @ git+https://github.com/riftresearch/order-verifier@v0.1.0#subdirectory=python"
+```
 
 ```python
 from rift_order_verifier import ExpectedOrderTerms, verify
@@ -161,7 +177,7 @@ Verification is offline. Leaf certs are short-lived (24h TTL by default, rotated
 (cd rust && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo clippy --locked --all-targets --all-features -- -D warnings && cargo test --locked)
 
 # TypeScript
-(cd ts && npm ci --ignore-scripts && npm run fmt:check && npm run typecheck && npm test)
+npm ci --ignore-scripts && npm run fmt:check && npm run typecheck && npm test
 
 # Go
 (cd go && test -z "$(gofmt -l .)" && go vet ./... && go test -race -count=1 ./...)

@@ -43,7 +43,6 @@ jobs:
           cargo build --locked --release --features test-helpers --bin diff-oracle --bin fuzz-gen
 
       - name: TypeScript typecheck, build, and tests
-        working-directory: ts
         run: |
           npm ci --ignore-scripts
           npm run fmt:check

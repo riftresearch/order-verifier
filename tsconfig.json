@@ -11,9 +11,9 @@
     "noPropertyAccessFromIndexSignature": true,
     "declaration": true,
     "sourceMap": true,
-    "outDir": "./dist",
-    "rootDir": "./src",
+    "outDir": "./ts/dist",
+    "rootDir": "./ts/src",
     "skipLibCheck": true
   },
-  "include": ["src/**/*.ts"]
+  "include": ["ts/src/**/*.ts"]
 }
