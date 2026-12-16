@@ -196,7 +196,6 @@ pub fn verify(
         matches,
         "signed payload does not match expected order terms",
     )?;
-    ensure(now < p.deposit_deadline, "deposit deadline passed")?;
     Ok(p)
 }
 

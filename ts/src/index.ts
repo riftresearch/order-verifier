@@ -187,7 +187,6 @@ export function verify(
       (expected.integrator_fee_bps ?? null) === p.integrator_fee_bps &&
       (expected.integrator_fee_recipient ?? null) === p.integrator_fee_recipient;
     guard(matches, "signed payload does not match expected order terms");
-    guard(nowNs < p.deposit_deadline_ns, "deposit deadline passed");
     return p;
   });
 }

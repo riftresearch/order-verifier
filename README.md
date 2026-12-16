@@ -2,49 +2,53 @@
 
 Offline verifiers for Rift's opt-in **ML-DSA-65 (FIPS 204) + RFC 9881 X.509** order commitments (`?include_commitment=true`). See [`SPEC.md`](./SPEC.md) for the full specification.
 
-Go, Rust, and Python delegate X.509 chain validation to their standard verifiers; TypeScript uses a minimal pure-JS DER reader (no WASM, no WebCrypto ML-DSA-65).
+Go, Rust, and Python delegate X.509 chain validation to their standard verifiers; TypeScript uses a minimal pure-JS DER reader.
 
 | Language | File | LOC (SLOC) | Backend |
 | --- | --- | ---: | --- |
-| Go 1.27+ | [`go/verifier.go`](./go/verifier.go) | 201 (183) | stdlib `crypto/x509` + `crypto/mldsa` (zero deps) |
-| Rust | [`rust/src/lib.rs`](./rust/src/lib.rs) | 217 (196) | `rustls-webpki` (`aws-lc-rs`) + `rustls-pki-types` |
-| Python 3.10+ | [`python/src/rift_order_verifier/__init__.py`](./python/src/rift_order_verifier/__init__.py) | 283 (249) | `cryptography>=50,<52` (`PolicyBuilder`) |
-| TypeScript | [`ts/src/index.ts`](./ts/src/index.ts) | 511 (472) | `@noble/post-quantum` + pure-JS DER (Node ≥ 20.19, browsers, Workers) |
+| Go 1.27+ | [`go/verifier.go`](./go/verifier.go) | 198 (180) | stdlib `crypto/x509` + `crypto/mldsa` (zero deps) |
+| Rust | [`rust/src/lib.rs`](./rust/src/lib.rs) | 216 (195) | `rustls-webpki` (`aws-lc-rs`) + `rustls-pki-types` |
+| Python 3.10+ | [`python/src/rift_order_verifier/__init__.py`](./python/src/rift_order_verifier/__init__.py) | 282 (248) | `cryptography>=50,<52` (`PolicyBuilder`) |
+| TypeScript | [`ts/src/index.ts`](./ts/src/index.ts) | 510 (471) | `@noble/post-quantum` + pure-JS DER (Node ≥ 20.19, browsers, Workers) |
 
 ## Usage
 
 1. Request `?include_commitment=true` on `POST /order`, `GET /order/{id}`, or `GET /order?deposit_tx=...`.
-2. Call `verify` (`Verify` in Go) with `commitment` and your `ExpectedOrderTerms`:
-   - Pass `quote_id` on `POST /order` (and `order_id` on `GET /order/{id}`) to prevent replay.
-   - Strings match byte-for-byte (`"0.5"` != `"0.50"`, exact EIP-55 case).
-   - `null`/`None`/`nil` on `refund_address` or `integrator_fee_*` asserts `null`, not a wildcard.
-   - `now` must be `>= 1970-01-01T00:00:00Z` (defaults to current UTC time in TS and Python).
-3. Read `deposit_address`, `amount_in`, `to_address`, and `deposit_deadline` **only** from the returned `OrderPayload` — ignore untrusted outer response fields.
+2. Call `verify` (`Verify` in Go) with `commitment` and your `ExpectedOrderTerms`, populated from your own `POST /quote` (`format`, `from`, `to`, `amount_in`, `integrator_fee_*`) and `POST /order` (`quote_id`, `to_address`, `refund_address`) requests:
+   - `quote_id` and `order_id` are **skipped** when `null`/`None`/`nil`. On `POST /order`, pass `quote_id` and leave `order_id` unset (the server generates `order_id`; do not copy the unverified `id` from the same response). On `GET /order/{id}`, pass your saved `order_id` to prevent replay.
+   - `refund_address`, `integrator_fee_bps`, and `integrator_fee_recipient` require `null` in the payload when passed as `null`/`None`/`nil`.
+   - `format` must match `POST /quote` (`"formatted"` if omitted, or `"raw"`).
+   - Strings must match exactly (`"0.5"` != `"0.50"`, case-sensitive).
+   - `now` must be `>= 1970-01-01T00:00:00Z` (defaults to current UTC time in TS and Python; pass explicitly in Go and Rust).
+3. Read `deposit_address`, `amount_in`, `to_address`, and `deposit_deadline` **only** from the returned `OrderPayload` — ignore untrusted outer response fields — and check that `deposit_deadline` has not passed before sending funds (`verify` does not enforce `deposit_deadline`, so historical orders remain verifiable).
 
 ### TypeScript
 
 ```ts
 import { verify } from "@riftresearch/order-verifier";
 
+// quoteReq = body sent to POST /quote; orderReq = { quote_id, to_address, refund_address? }
 const res = await fetch("https://api.rift.trade/order?include_commitment=true", {
   method: "POST",
   headers: { "content-type": "application/json" },
-  body: JSON.stringify(orderRequest),
+  body: JSON.stringify(orderReq),
 });
+if (!res.ok) throw new Error(await res.text());
 const { commitment } = JSON.parse(
   new TextDecoder("utf-8", { fatal: true }).decode(await res.arrayBuffer()),
 );
 
 const order = verify(commitment, {
-  quote_id: orderRequest.quote_id,
-  format: orderRequest.format,
-  from: orderRequest.from,
-  to: orderRequest.to,
-  amount_in: orderRequest.amount_in,
-  to_address: orderRequest.to_address,
-  refund_address: orderRequest.refund_address ?? null,
-  integrator_fee_bps: orderRequest.integrator_fee_bps ?? null,
-  integrator_fee_recipient: orderRequest.integrator_fee_recipient ?? null,
+  quote_id: orderReq.quote_id,
+  order_id: null, // unknown on POST /order; set saved order_id on GET /order/{id}
+  format: quoteReq.format ?? "formatted", // "formatted" (POST /quote default) or "raw"
+  from: quoteReq.from,
+  to: quoteReq.to,
+  amount_in: quoteReq.amount_in,
+  to_address: orderReq.to_address,
+  refund_address: orderReq.refund_address ?? null,
+  integrator_fee_bps: quoteReq.integrator_fee_bps ?? null,
+  integrator_fee_recipient: quoteReq.integrator_fee_recipient ?? null,
 });
 // Override root/clock: verify(commitment, expected, { root: RootCert.fromPem(pem), now })
 ```
@@ -61,40 +65,44 @@ order, err := verifier.Verify(
 	verifier.ProdRootCert(), // or verifier.ParseRootCert(pem)
 	&resp.Commitment,
 	&verifier.ExpectedOrderTerms{
-		QuoteID:                &quoteID,
-		Format:                 "raw",
-		From:                   fromAsset,
-		To:                     toAsset,
-		AmountIn:               amountIn,
-		ToAddress:              toAddress,
-		RefundAddress:          refundAddress,
-		IntegratorFeeBps:       integratorFeeBps,
-		IntegratorFeeRecipient: integratorFeeRecipient,
+		QuoteID:                &orderReq.QuoteID,
+		OrderID:                nil,             // unknown on POST /order; set saved order ID on GET /order/{id}
+		Format:                 quoteReq.Format, // "formatted" (POST /quote default) or "raw"
+		From:                   quoteReq.From,
+		To:                     quoteReq.To,
+		AmountIn:               quoteReq.AmountIn,
+		ToAddress:              orderReq.ToAddress,
+		RefundAddress:          orderReq.RefundAddress,
+		IntegratorFeeBps:       quoteReq.IntegratorFeeBps,
+		IntegratorFeeRecipient: quoteReq.IntegratorFeeRecipient,
 	},
 	time.Now().UTC(),
 )
+if err != nil {
+	return err
+}
 ```
 
 ### Rust
 
 ```rust
 use chrono::Utc;
-use rift_order_verifier::{AmountFormat, ExpectedOrderTerms, prod_root_cert, verify};
+use rift_order_verifier::{ExpectedOrderTerms, prod_root_cert, verify};
 
 let order = verify(
     prod_root_cert(), // or &RootCert::from_pem(pem)?
     &commitment,
     &ExpectedOrderTerms {
-        quote_id: Some(quote_id),
-        order_id: None,
-        format: AmountFormat::Raw,
-        from: from_asset,
-        to: to_asset,
-        amount_in,
-        to_address,
-        refund_address,
-        integrator_fee_bps,
-        integrator_fee_recipient,
+        quote_id: Some(order_req.quote_id),
+        order_id: None,           // unknown on POST /order; set saved order_id on GET /order/{id}
+        format: quote_req.format, // AmountFormat::Formatted (POST /quote default) or Raw
+        from: quote_req.from,
+        to: quote_req.to,
+        amount_in: quote_req.amount_in,
+        to_address: order_req.to_address,
+        refund_address: order_req.refund_address,
+        integrator_fee_bps: quote_req.integrator_fee_bps,
+        integrator_fee_recipient: quote_req.integrator_fee_recipient,
     },
     Utc::now(),
 )?;
@@ -108,15 +116,16 @@ from rift_order_verifier import ExpectedOrderTerms, verify
 order = verify(
     resp["commitment"],
     ExpectedOrderTerms(
-        quote_id=quote_id,
-        format="raw",
-        from_asset=from_asset,
-        to_asset=to_asset,
-        amount_in=amount_in,
-        to_address=to_address,
-        refund_address=refund_address,
-        integrator_fee_bps=integrator_fee_bps,
-        integrator_fee_recipient=integrator_fee_recipient,
+        quote_id=order_req["quote_id"],
+        order_id=None,  # unknown on POST /order; set saved order_id on GET /order/{id}
+        format=quote_req.get("format", "formatted"),  # "formatted" (POST /quote default) or "raw"
+        from_asset=quote_req["from"],  # renamed from `from` (Python keyword)
+        to_asset=quote_req["to"],
+        amount_in=quote_req["amount_in"],
+        to_address=order_req["to_address"],
+        refund_address=order_req.get("refund_address"),
+        integrator_fee_bps=quote_req.get("integrator_fee_bps"),
+        integrator_fee_recipient=quote_req.get("integrator_fee_recipient"),
     ),
 )
 # Override root/clock: verify(commitment, expected, root=RootCert.from_pem(pem), now=now)
@@ -125,27 +134,27 @@ order = verify(
 ## What `verify` Checks
 
 - Input size bounds and 1–4 cert chain length.
-- X.509 v3 server-auth chain to the pinned `RootCert` at `now`, `DNS:order-commitment-signer.rift.internal`, non-CA leaf, no unrecognized critical extensions, ML-DSA-65 only.
+- X.509 v3 server-auth chain to the pinned `RootCert` at `now`, `DNS:order-commitment-signer.rift.internal`, non-CA leaf, rejecting unrecognized critical extensions, ML-DSA-65 only.
 - ML-DSA-65 signature over `"rift/order-commitment/v1\n" || UTF-8(payload)`.
-- Strict `OrderPayload` JSON (no unknown fields or trailing tokens).
+- Strict `OrderPayload` JSON; unknown fields and trailing tokens are rejected.
 - Exact match against `ExpectedOrderTerms`.
-- `now < deposit_deadline` (strict, nanosecond precision).
 
-## Pinned Production Root CA
+## Root CA
 
-[`certs/prod-commitment-root.pem`](./certs/prod-commitment-root.pem) is embedded in every SDK as the default trust anchor. Never trust a root delivered in-band.
+[`certs/prod-commitment-root.pem`](./certs/prod-commitment-root.pem) is embedded in every SDK as the default trust anchor.
 
 - **Subject / Issuer:** `CN=Rift Order Commitment Root` (`2026-01-01T00:00:00Z` – `2099-12-31T23:59:59Z`)
 - **Key ID:** `81f09783d35cbf87`
 - **SKI:** `6D:59:F3:CD:B5:E1:F1:7E:7B:F4:95:6F:99:A5:D5:47:56:36:4A:B8`
 - **DER SHA-256:** `cb6a66c19099035a7619fe4246190a6b778ab52bcdf08672458528782c5e47c0`
 - **PEM SHA-256:** `0006687e15e85a8e3151c2311bc926c3e386f79d478233093e018ae99f69f78c`
+- **On-chain contract (Ethereum):** [`0xCaBA9777CCfd63E7cd3AE09Fa7FB8D44ca34FBA0`](https://etherscan.io/address/0xCaBA9777CCfd63E7cd3AE09Fa7FB8D44ca34FBA0#readContract) — call `PEM()` (`cast call 0xCaBA9777CCfd63E7cd3AE09Fa7FB8D44ca34FBA0 "PEM()(string)" --rpc-url "${ETH_RPC_URL:-https://ethereum-rpc.publicnode.com}" | jq -j .`). Deployed by Safe [`0xa2dCA0F4FF73Ce633B6A1FA448Cf5f1764106609`](https://etherscan.io/address/0xa2dCA0F4FF73Ce633B6A1FA448Cf5f1764106609) in block 26645564 ([tx](https://etherscan.io/tx/0xeac7303e3c3025e8d1fc98e442a2d90f9010a4fb7ee321975ec3060139e482f0)).
 
-Verification is offline (no CRL/OCSP). Leaf certs are short-lived (~24h, rotated hourly); rotating a compromised CA requires updating the pinned root. To re-verify an archived commitment, pass the time you received it as `now` (a compromised expired leaf key can backdate signatures inside its old window).
+Verification is offline. Leaf certs are short-lived (24h TTL by default, rotated hourly; capped at 48h); rotating a compromised CA requires updating the pinned root. To re-verify an archived commitment, pass the time you received it as `now` (a compromised expired leaf key can backdate signatures inside its old window), or re-fetch it via `GET /order/{id}?include_commitment=true` to obtain one signed under the current leaf cert.
 
 ## Tests
 
-[`vectors/conformance.json`](./vectors/conformance.json) contains 64 conformance vectors (including 1 expired live prod order). [`fuzz/run_diff_fuzz.py`](./fuzz/run_diff_fuzz.py) runs those plus 2,002 seeded, re-signed mutations against all four verifiers and checks identical output. All checks run in [CI](./.github/workflows/ci.yml):
+[`vectors/conformance.json`](./vectors/conformance.json) contains 62 conformance vectors (including 1 live prod order). [`fuzz/run_diff_fuzz.py`](./fuzz/run_diff_fuzz.py) runs those plus 2,002 seeded, re-signed mutations against all four verifiers and checks identical output. All checks run in [CI](./.github/workflows/ci.yml):
 
 ```bash
 # Rust

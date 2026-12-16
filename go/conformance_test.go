@@ -102,7 +102,7 @@ func TestConformanceVectors(t *testing.T) {
 			if err != nil && v.ExpectError != "" && err.Error() != v.ExpectError {
 				t.Fatalf("err=%q, want %q", err.Error(), v.ExpectError)
 			}
-			if v.ID == "err_live_prod_order_deadline_passed" {
+			if v.ID == "valid_live_prod_order" {
 				if _, zerr := Verify(root, v.Commitment, v.ExpectedTerms, time.Time{}); zerr == nil {
 					t.Fatal("zero time.Time{} must be rejected")
 				}

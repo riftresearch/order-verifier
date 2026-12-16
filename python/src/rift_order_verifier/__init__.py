@@ -173,7 +173,6 @@ def verify(
             and all(getattr(expected, f) == getattr(p, f) for f in _TERM_FIELDS)
         )
         _ensure(matches, "signed payload does not match expected order terms")
-        _ensure(now_ns < p.deposit_deadline_ns, "deposit deadline passed")
         return p
     except VerificationError:
         raise

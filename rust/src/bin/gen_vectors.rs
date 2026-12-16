@@ -270,8 +270,7 @@ fn main() {
         true,
     );
     // Live prod order captured from GET /order/{id}?include_commitment=true after its 2026-11-22
-    // deadline passed: passes prod Root CA, ML-DSA-65 chain/payload sigs, and ExpectedOrderTerms,
-    // failing strictly on the final `deposit deadline passed` check.
+    // deposit deadline passed; verifies against the prod Root CA at its leaf cert window.
     let prod_exp = ExpectedOrderTerms {
         quote_id: Some(prod_order["quote_id"].as_str().unwrap().into()),
         order_id: Some(prod_order["id"].as_str().unwrap().into()),
@@ -285,22 +284,21 @@ fn main() {
         integrator_fee_recipient: None,
     };
     let prod_root = RootCert::from_pem(&prod_root_pem).unwrap();
-    let prod_err = verify(
+    verify(
         &prod_root,
         &prod_comm,
         &prod_exp,
         parse_dt("2026-12-16T02:43:00Z"),
     )
-    .unwrap_err();
-    assert_eq!(prod_err.0, "deposit deadline passed");
+    .unwrap();
     add(
-        "err_live_prod_order_deadline_passed",
+        "valid_live_prod_order",
         "verify",
         &prod_root_pem,
         Some(prod_comm),
         Some(prod_exp),
         Some("2026-12-16T02:43:00Z"),
-        false,
+        true,
     );
     add(
         "valid_direct_for_deposit",
@@ -427,31 +425,13 @@ fn main() {
     )]);
     let c_dl = sign(&leaf_sk, &leaf_pem, &p_dl);
     add(
-        "valid_deadline_1ns_before",
-        "verify",
-        &root_pem,
-        Some(c_dl.clone()),
-        Some(base_exp()),
-        Some("2026-06-02T12:00:00.000000099Z"),
-        true,
-    );
-    add(
-        "err_deadline_exact_equal_ns",
-        "verify",
-        &root_pem,
-        Some(c_dl.clone()),
-        Some(base_exp()),
-        Some("2026-06-02T12:00:00.000000100Z"),
-        false,
-    );
-    add(
-        "err_deadline_1ns_after",
+        "valid_after_deposit_deadline",
         "verify",
         &root_pem,
         Some(c_dl),
         Some(base_exp()),
         Some("2026-06-02T12:00:00.000000101Z"),
-        false,
+        true,
     );
 
     // Amounts, optional fields, surrogate pair, non-critical EKU/unknown ext
@@ -912,11 +892,6 @@ fn main() {
         );
     }
 
-    for v in &mut vecs {
-        if v.id == "err_live_prod_order_deadline_passed" {
-            v.expect_error = Some("deposit deadline passed".into());
-        }
-    }
     let out = repo.join("vectors/conformance.json");
     let count = vecs.len();
     fs::write(

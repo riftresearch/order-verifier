@@ -5,11 +5,13 @@ Normative contract for all four verifiers (`rust/`, `ts/`, `go/`, `python/`).
 Each verifier exposes a single `verify` (`Verify` in Go) function that takes the
 `commitment` object returned by Rift's API (`?include_commitment=true`) and your
 `ExpectedOrderTerms`, and returns the **verified `OrderPayload`**. Untrusted
-outer HTTP order fields are never read — callers MUST consume `deposit_address`,
+outer HTTP order fields are ignored; callers MUST consume `deposit_address`,
 `amount_in`, `to_address`, and `deposit_deadline` solely from the returned
-payload.
+payload. `verify` does not enforce `now < deposit_deadline` (so historical and
+re-signed orders remain verifiable); callers about to broadcast a deposit MUST
+check `deposit_deadline` on the returned `OrderPayload`.
 
-## 1. Constants & Pinned Production Root CA
+## 1. Constants & Root CA
 
 | Parameter | Value |
 | --- | --- |
@@ -22,16 +24,16 @@ payload.
 | Max chain length | `4` certs (leaf-first, excluding Root CA) |
 | Size bounds (UTF-8 bytes) | chain PEM `128 KiB`, cert DER `16 KiB`, payload `16 KiB`, sig base64 `8 KiB` |
 
-Pinned production Root CA (`certs/prod-commitment-root.pem`, valid `2026-01-01` – `2099-12-31`):
+Root CA (`certs/prod-commitment-root.pem`, valid `2026-01-01T00:00:00Z` – `2099-12-31T23:59:59Z`):
 - **Key ID:** `81f09783d35cbf87`
 - **SKI:** `6D:59:F3:CD:B5:E1:F1:7E:7B:F4:95:6F:99:A5:D5:47:56:36:4A:B8`
 - **DER SHA-256:** `cb6a66c19099035a7619fe4246190a6b778ab52bcdf08672458528782c5e47c0`
 - **PEM SHA-256:** `0006687e15e85a8e3151c2311bc926c3e386f79d478233093e018ae99f69f78c`
+- **On-chain contract (Ethereum):** `0xCaBA9777CCfd63E7cd3AE09Fa7FB8D44ca34FBA0` (`PEM()` getter; deployed by Safe `0xa2dCA0F4FF73Ce633B6A1FA448Cf5f1764106609`, block 26645564, tx `0xeac7303e3c3025e8d1fc98e442a2d90f9010a4fb7ee321975ec3060139e482f0`)
 
 Verifiers **MUST** anchor trust to an out-of-band `RootCert` (baked in as the
-default production root, with a `RootCert` override for custom roots) and
-**NEVER** trust a root delivered with an order response. Verification is offline
-(no CRL/OCSP).
+default root, with a `RootCert` override for custom roots) and
+**MUST NOT** trust a root delivered with an order response. Verification is offline.
 
 ## 2. X.509 Certificate Chain Verification
 
@@ -57,10 +59,10 @@ Every verifier enforces:
    verified bytes match the parsed string.
 2. Base64-decode `signature` (`3,309` bytes) and verify ML-DSA-65 pure mode
    (`ctx = ""`) under the verified leaf public key over the exact raw bytes
-   `"rift/order-commitment/v1\n" || UTF-8(commitment.payload)` (never
-   re-serialized JSON).
-3. Parse `payload` as a single JSON object (no unknown fields, no trailing
-   tokens):
+   `"rift/order-commitment/v1\n" || UTF-8(commitment.payload)` without
+   re-serializing the JSON.
+3. Parse `payload` as a single JSON object, rejecting unknown fields and trailing
+   tokens:
    - `version`: integer `1`
    - `format`: `"raw"` or `"formatted"`
    - `order_id`, `quote_id`, `deposit_address`, `from`, `to`, `amount_in`,
@@ -68,20 +70,19 @@ Every verifier enforces:
    - `refund_address`: optional `null` or string
    - `integrator_fee_bps`: optional `null` or integer in `0..=65535`
    - `integrator_fee_recipient`: optional `null` or string
-   - `deposit_deadline`, `signed_at`: RFC 3339 timestamps (no leap second `:60`)
-4. Assert exact byte-for-byte string / exact integer equality against
-   `ExpectedOrderTerms` (`quote_id` and `order_id` checked when non-null;
-   `null`/`None`/`nil` on `refund_address`, `integrator_fee_bps`, and
-   `integrator_fee_recipient` asserts `null` — never wildcard).
-5. Assert `now < payload.deposit_deadline` (strict `<`, exact nanosecond
-   instant).
+   - `deposit_deadline`, `signed_at`: RFC 3339 timestamps; leap second `:60` is rejected
+4. Assert exact, case-sensitive string equality and exact integer equality against
+   `ExpectedOrderTerms` (`quote_id` and `order_id` are skipped when
+   `null`/`None`/`nil`; `null`/`None`/`nil` on `refund_address`,
+   `integrator_fee_bps`, and `integrator_fee_recipient` requires `null` in the
+   payload rather than skipping the check).
 
 ## 4. Parity
 
 All four implementations **MUST** accept every commitment `tee-router` can issue
 (returning identical payload fields and nanosecond timestamps) and **MUST**
 reject every input lacking genuine CA + TEE signatures, every wrong/expired
-cert, wrong SAN, mismatched `ExpectedOrderTerms`, and expired `deposit_deadline`.
+cert, wrong SAN, and mismatched `ExpectedOrderTerms`.
 Minor syntactic differences on malformed PEM/base64, non-canonical DER, or
 genuinely signed inputs outside the issuer profile are governed by each
 language's standard X.509/PEM/JSON library (for example, `rustls-webpki` treats

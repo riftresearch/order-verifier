@@ -156,9 +156,6 @@ func Verify(root *RootCert, c *OrderCommitment, exp *ExpectedOrderTerms, now tim
 		!ptrEq(exp.IntegratorFeeBps, p.IntegratorFeeBps) || !ptrEq(exp.IntegratorFeeRecipient, p.IntegratorFeeRecipient) {
 		return nil, errors.New("signed payload does not match expected order terms")
 	}
-	if !now.Before(p.DepositDeadline) {
-		return nil, errors.New("deposit deadline passed")
-	}
 	return &p, nil
 }
 
