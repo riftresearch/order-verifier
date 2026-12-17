@@ -1,4 +1,5 @@
 use std::io::{self, BufRead as _, Write as _};
+use std::time::SystemTime;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use rift_order_verifier::{ExpectedOrderTerms, OrderCommitment, RootCert, verify};
@@ -60,7 +61,7 @@ fn eval(req: &Req) -> Resp {
         "verify" => match (&req.expected_terms, &req.now) {
             (Some(exp), Some(now_s)) => DateTime::parse_from_rfc3339(now_s)
                 .map_err(|e| rift_order_verifier::Error(e.to_string()))
-                .and_then(|n| verify(&root, c, exp, n.with_timezone(&Utc))),
+                .and_then(|n| verify(&root, c, exp, SystemTime::from(n.with_timezone(&Utc)))),
             _ => Err(rift_order_verifier::Error(
                 "missing expected_terms or now".into(),
             )),
@@ -82,8 +83,8 @@ fn eval(req: &Req) -> Resp {
                 "deposit_address": p.deposit_address, "from": p.from, "to": p.to,
                 "amount_in": p.amount_in, "to_address": p.to_address, "refund_address": p.refund_address,
                 "integrator_fee_bps": p.integrator_fee_bps, "integrator_fee_recipient": p.integrator_fee_recipient,
-                "deposit_deadline": fmt_dt(p.deposit_deadline), "deposit_deadline_ns": ns_str(p.deposit_deadline),
-                "signed_at": fmt_dt(p.signed_at), "signed_at_ns": ns_str(p.signed_at),
+                "deposit_deadline": fmt_dt(p.deposit_deadline.into()), "deposit_deadline_ns": ns_str(p.deposit_deadline.into()),
+                "signed_at": fmt_dt(p.signed_at.into()), "signed_at_ns": ns_str(p.signed_at.into()),
             })),
         },
     }

@@ -68,8 +68,8 @@ fn summary(p: &OrderPayload) -> Value {
         "deposit_address": p.deposit_address, "from": p.from, "to": p.to,
         "amount_in": p.amount_in, "to_address": p.to_address, "refund_address": p.refund_address,
         "integrator_fee_bps": p.integrator_fee_bps, "integrator_fee_recipient": p.integrator_fee_recipient,
-        "deposit_deadline": fmt_dt(p.deposit_deadline), "deposit_deadline_ns": ns_str(p.deposit_deadline),
-        "signed_at": fmt_dt(p.signed_at), "signed_at_ns": ns_str(p.signed_at),
+        "deposit_deadline": fmt_dt(p.deposit_deadline.into()), "deposit_deadline_ns": ns_str(p.deposit_deadline.into()),
+        "signed_at": fmt_dt(p.signed_at.into()), "signed_at_ns": ns_str(p.signed_at.into()),
     })
 }
 
@@ -235,7 +235,7 @@ fn main() {
                         &r,
                         c.as_ref().unwrap(),
                         exp.as_ref().unwrap(),
-                        parse_dt(now_s.as_deref().unwrap()),
+                        parse_dt(now_s.as_deref().unwrap()).into(),
                     )
                 })
                 .map(|v| Some(summary(&v))),
@@ -288,17 +288,62 @@ fn main() {
         &prod_root,
         &prod_comm,
         &prod_exp,
-        parse_dt("2026-12-16T02:43:00Z"),
+        parse_dt("2026-12-16T02:43:00Z").into(),
     )
     .unwrap();
     add(
         "valid_live_prod_order",
         "verify",
         &prod_root_pem,
-        Some(prod_comm),
-        Some(prod_exp),
+        Some(prod_comm.clone()),
+        Some(prod_exp.clone()),
         Some("2026-12-16T02:43:00Z"),
         true,
+    );
+    let mut prod_exp_eip55 = prod_exp.clone();
+    prod_exp_eip55.to_address = "0x4978a6b3d4675070132c36688a2837b2E8530913".into();
+    add(
+        "valid_evm_address_case_live",
+        "verify",
+        &prod_root_pem,
+        Some(prod_comm.clone()),
+        Some(prod_exp_eip55),
+        Some("2026-12-16T02:43:00Z"),
+        true,
+    );
+    let mut prod_exp_asset_case = prod_exp.clone();
+    prod_exp_asset_case.from = "BITCOIN.BTC".into();
+    prod_exp_asset_case.to = "Arbitrum.USDC".into();
+    add(
+        "valid_asset_case_live",
+        "verify",
+        &prod_root_pem,
+        Some(prod_comm.clone()),
+        Some(prod_exp_asset_case),
+        Some("2026-12-16T02:43:00Z"),
+        true,
+    );
+    let mut prod_exp_unicode_fold = prod_exp.clone();
+    prod_exp_unicode_fold.to = "arbitrum.u\u{017f}dc".into();
+    add(
+        "err_exp_asset_unicode_fold",
+        "verify",
+        &prod_root_pem,
+        Some(prod_comm.clone()),
+        Some(prod_exp_unicode_fold),
+        Some("2026-12-16T02:43:00Z"),
+        false,
+    );
+    let mut prod_exp_upper_0x = prod_exp;
+    prod_exp_upper_0x.to_address = "0X4978a6b3d4675070132c36688a2837b2e8530913".into();
+    add(
+        "err_exp_evm_uppercase_0x",
+        "verify",
+        &prod_root_pem,
+        Some(prod_comm),
+        Some(prod_exp_upper_0x),
+        Some("2026-12-16T02:43:00Z"),
+        false,
     );
     add(
         "valid_direct_for_deposit",
@@ -308,6 +353,83 @@ fn main() {
         Some(base_exp()),
         Some("2026-06-02T00:10:00Z"),
         true,
+    );
+    let mut lower_exp = base_exp();
+    lower_exp.to_address = lower_exp.to_address.to_ascii_lowercase();
+    lower_exp.integrator_fee_recipient = lower_exp
+        .integrator_fee_recipient
+        .map(|s| s.to_ascii_lowercase());
+    add(
+        "valid_evm_address_case_lower",
+        "verify",
+        &root_pem,
+        Some(base_c.clone()),
+        Some(lower_exp),
+        Some("2026-06-02T00:10:00Z"),
+        true,
+    );
+    let mut upper_btc_exp = base_exp();
+    upper_btc_exp.refund_address = upper_btc_exp.refund_address.map(|s| s.to_ascii_uppercase());
+    add(
+        "err_exp_non_evm_case",
+        "verify",
+        &root_pem,
+        Some(base_c.clone()),
+        Some(upper_btc_exp),
+        Some("2026-06-02T00:10:00Z"),
+        false,
+    );
+    let mut erc20_m = base_map();
+    erc20_m.insert(
+        "from".into(),
+        "evm:8453.0x833589fcd6edb6e08f4c7c32d4f71b54bda02913".into(),
+    );
+    erc20_m.insert("to".into(), "solana.usdc".into());
+    let erc20_c = sign(
+        &leaf_sk,
+        &leaf_pem,
+        &serde_json::to_string(&erc20_m).unwrap(),
+    );
+    let mut erc20_exp = base_exp();
+    erc20_exp.from = "EVM:8453.0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913".into();
+    erc20_exp.to = "SOLANA.USDC".into();
+    add(
+        "valid_asset_case_erc20_and_sol_alias",
+        "verify",
+        &root_pem,
+        Some(erc20_c),
+        Some(erc20_exp),
+        Some("2026-06-02T00:10:00Z"),
+        true,
+    );
+    let mut sol_m = base_map();
+    sol_m.insert(
+        "from".into(),
+        "solana.EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v".into(),
+    );
+    sol_m.insert("to".into(), "solana.sol".into());
+    let sol_c = sign(&leaf_sk, &leaf_pem, &serde_json::to_string(&sol_m).unwrap());
+    let mut sol_exp = base_exp();
+    sol_exp.from = "SOLANA.EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v".into();
+    sol_exp.to = "solana.SOL".into();
+    add(
+        "valid_asset_case_solana_mint_chain_upper",
+        "verify",
+        &root_pem,
+        Some(sol_c.clone()),
+        Some(sol_exp.clone()),
+        Some("2026-06-02T00:10:00Z"),
+        true,
+    );
+    sol_exp.from = "solana.epjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v".into();
+    add(
+        "err_exp_solana_mint_case",
+        "verify",
+        &root_pem,
+        Some(sol_c),
+        Some(sol_exp),
+        Some("2026-06-02T00:10:00Z"),
+        false,
     );
     add(
         "valid_multihop_for_deposit",
@@ -890,6 +1012,24 @@ fn main() {
             None,
             false,
         );
+    }
+
+    for v in &mut vecs {
+        if let Some(field) = match v.id.as_str() {
+            "err_exp_quote_id" => Some("quote_id"),
+            "err_exp_order_id" => Some("order_id"),
+            "err_exp_format" => Some("format"),
+            "err_exp_from" | "err_exp_solana_mint_case" => Some("from"),
+            "err_exp_to" | "err_exp_asset_unicode_fold" => Some("to"),
+            "err_exp_amount_in" => Some("amount_in"),
+            "err_exp_to_address" | "err_exp_evm_uppercase_0x" => Some("to_address"),
+            "err_exp_refund_address" | "err_exp_non_evm_case" => Some("refund_address"),
+            "err_exp_fee_bps" => Some("integrator_fee_bps"),
+            "err_exp_fee_recipient" => Some("integrator_fee_recipient"),
+            _ => None,
+        } {
+            v.expect_error = Some(format!("expected order term mismatch: {field}"));
+        }
     }
 
     let out = repo.join("vectors/conformance.json");

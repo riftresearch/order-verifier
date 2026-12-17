@@ -67,15 +67,27 @@ Every verifier enforces:
    - `format`: `"raw"` or `"formatted"`
    - `order_id`, `quote_id`, `deposit_address`, `from`, `to`, `amount_in`,
      `to_address`: non-empty strings
-   - `refund_address`: optional `null` or string
+   - `refund_address`: optional `null` or string (always the creation-time
+     explicit `refund_address`, even if the outer order response later fills in
+     an observed deposit sender)
    - `integrator_fee_bps`: optional `null` or integer in `0..=65535`
    - `integrator_fee_recipient`: optional `null` or string
    - `deposit_deadline`, `signed_at`: RFC 3339 timestamps; leap second `:60` is rejected
-4. Assert exact, case-sensitive string equality and exact integer equality against
-   `ExpectedOrderTerms` (`quote_id` and `order_id` are skipped when
-   `null`/`None`/`nil`; `null`/`None`/`nil` on `refund_address`,
-   `integrator_fee_bps`, and `integrator_fee_recipient` requires `null` in the
-   payload rather than skipping the check).
+4. Assert exact string equality and exact integer equality against
+   `ExpectedOrderTerms`, except two ASCII-case-insensitive rules (the
+   returned `OrderPayload` retains the exact signed strings from `payload`):
+   - `to_address`, `refund_address`, and `integrator_fee_recipient` match
+     ASCII-case-insensitively when both strings are 42-character `0x`-prefixed
+     EVM hex addresses (`^0x[0-9a-fA-F]{40}$`).
+   - `from` and `to` (`<chain>.<asset>`, split on the first `.`) match
+     ASCII-case-insensitively, except when `<chain>` is `solana`
+     (ASCII-case-insensitive) and either `<asset>` matches a Base58 Solana mint
+     (`^[1-9A-HJ-NP-Za-km-z]{32,44}$`), in which case `<asset>` must match
+     strictly. Strings without `.` must match strictly.
+   `quote_id` and `order_id` are skipped when `null`/`None`/`nil`;
+   `null`/`None`/`nil` on `refund_address`, `integrator_fee_bps`, and
+   `integrator_fee_recipient` requires `null` in the payload rather than
+   skipping the check.
 
 ## 4. Parity
 

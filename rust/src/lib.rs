@@ -2,11 +2,11 @@
 
 use std::fmt;
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
-use chrono::{DateTime, Utc};
+use chrono::DateTime;
 use rustls_pki_types::pem::PemObject as _;
 use rustls_pki_types::{CertificateDer, ServerName, TrustAnchor, UnixTime};
 use serde::{Deserialize, Deserializer, Serialize, de};
@@ -101,8 +101,10 @@ pub struct OrderPayload {
     pub integrator_fee_bps: Option<u16>,
     #[serde(default)]
     pub integrator_fee_recipient: Option<String>,
-    pub deposit_deadline: DateTime<Utc>,
-    pub signed_at: DateTime<Utc>,
+    #[serde(deserialize_with = "de_rfc3339")]
+    pub deposit_deadline: SystemTime,
+    #[serde(deserialize_with = "de_rfc3339")]
+    pub signed_at: SystemTime,
 }
 
 #[derive(Debug, Clone)]
@@ -125,7 +127,7 @@ pub fn verify(
     root: &RootCert,
     c: &OrderCommitment,
     exp: &ExpectedOrderTerms,
-    now: DateTime<Utc>,
+    now: SystemTime,
 ) -> Result<OrderPayload, Error> {
     ensure(c.payload.len() <= MAX_PAYLOAD_BYTES, "payload too large")?;
     ensure(
@@ -136,7 +138,10 @@ pub fn verify(
 
     let chain = parse_pem(&c.certificate_chain, MAX_CHAIN_LEN)?;
     let leaf = EndEntityCert::try_from(&chain[0]).map_err(|e| err(e.to_string()))?;
-    let secs = u64::try_from(now.timestamp()).map_err(|_| err("timestamp before Unix epoch"))?;
+    let secs = now
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| err("timestamp before Unix epoch"))?
+        .as_secs();
     let t = UnixTime::since_unix_epoch(Duration::from_secs(secs));
     leaf.verify_for_usage(
         &[ML_DSA_65],
@@ -177,26 +182,94 @@ pub fn verify(
         req.into_iter().all(|f| !f.is_empty()),
         "empty required payload field",
     )?;
-    ensure(
-        p.deposit_deadline.timestamp_subsec_nanos() < 1_000_000_000
-            && p.signed_at.timestamp_subsec_nanos() < 1_000_000_000,
-        "leap seconds are not allowed",
-    )?;
-    let matches = exp.quote_id.as_deref().is_none_or(|q| q == p.quote_id)
-        && exp.order_id.as_deref().is_none_or(|o| o == p.order_id)
-        && exp.format == p.format
-        && exp.from == p.from
-        && exp.to == p.to
-        && exp.amount_in == p.amount_in
-        && exp.to_address == p.to_address
-        && exp.refund_address == p.refund_address
-        && exp.integrator_fee_bps == p.integrator_fee_bps
-        && exp.integrator_fee_recipient == p.integrator_fee_recipient;
-    ensure(
-        matches,
-        "signed payload does not match expected order terms",
-    )?;
+    let checks = [
+        (
+            "quote_id",
+            exp.quote_id.as_deref().is_none_or(|q| q == p.quote_id),
+        ),
+        (
+            "order_id",
+            exp.order_id.as_deref().is_none_or(|o| o == p.order_id),
+        ),
+        ("format", exp.format == p.format),
+        ("from", same_asset(&exp.from, &p.from)),
+        ("to", same_asset(&exp.to, &p.to)),
+        ("amount_in", exp.amount_in == p.amount_in),
+        ("to_address", same_addr(&exp.to_address, &p.to_address)),
+        (
+            "refund_address",
+            same_opt_addr(exp.refund_address.as_deref(), p.refund_address.as_deref()),
+        ),
+        (
+            "integrator_fee_bps",
+            exp.integrator_fee_bps == p.integrator_fee_bps,
+        ),
+        (
+            "integrator_fee_recipient",
+            same_opt_addr(
+                exp.integrator_fee_recipient.as_deref(),
+                p.integrator_fee_recipient.as_deref(),
+            ),
+        ),
+    ];
+    if let Some((field, _)) = checks.into_iter().find(|&(_, ok)| !ok) {
+        return Err(err(format!("expected order term mismatch: {field}")));
+    }
     Ok(p)
+}
+
+fn is_sol_mint(s: &str) -> bool {
+    (32..=44).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() && !matches!(b, b'0' | b'O' | b'I' | b'l'))
+}
+
+fn same_asset(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let (Some((ca, ta)), Some((cb, tb))) = (a.split_once('.'), b.split_once('.')) else {
+        return false;
+    };
+    if !ca.eq_ignore_ascii_case(cb) {
+        return false;
+    }
+    if ca.eq_ignore_ascii_case("solana") && (is_sol_mint(ta) || is_sol_mint(tb)) {
+        ta == tb
+    } else {
+        ta.eq_ignore_ascii_case(tb)
+    }
+}
+
+fn is_evm_addr(s: &str) -> bool {
+    s.len() == 42 && s.starts_with("0x") && s.as_bytes()[2..].iter().all(u8::is_ascii_hexdigit)
+}
+
+fn same_addr(a: &str, b: &str) -> bool {
+    a == b || (is_evm_addr(a) && is_evm_addr(b) && a.eq_ignore_ascii_case(b))
+}
+
+fn same_opt_addr(a: Option<&str>, b: Option<&str>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => same_addr(a, b),
+        _ => false,
+    }
+}
+
+fn de_rfc3339<'de, D: Deserializer<'de>>(d: D) -> Result<SystemTime, D::Error> {
+    let dt = DateTime::parse_from_rfc3339(&String::deserialize(d)?).map_err(de::Error::custom)?;
+    let nanos = dt.timestamp_subsec_nanos();
+    if nanos >= 1_000_000_000 {
+        return Err(de::Error::custom("leap seconds are not allowed"));
+    }
+    let t = match u64::try_from(dt.timestamp()) {
+        Ok(s) => UNIX_EPOCH.checked_add(Duration::new(s, nanos)),
+        Err(_) => UNIX_EPOCH
+            .checked_sub(Duration::from_secs(dt.timestamp().unsigned_abs()))
+            .and_then(|t| t.checked_add(Duration::from_nanos(u64::from(nanos)))),
+    };
+    t.ok_or_else(|| de::Error::custom("timestamp out of range"))
 }
 
 fn parse_pem(pem: &str, max_blocks: usize) -> Result<Vec<CertificateDer<'static>>, Error> {

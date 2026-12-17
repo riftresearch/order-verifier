@@ -32,6 +32,8 @@ const PEM_BLOCK =
 const PEM_BLOCK_RE = new RegExp(PEM_BLOCK, "g");
 const RFC3339_RE =
   /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?([Zz]|([+-])(\d{2}):(\d{2}))$/;
+const EVM_ADDR_RE = /^0x[0-9a-fA-F]{40}$/;
+const SOL_MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const REQ_KEYS = [
   "order_id",
   "quote_id",
@@ -57,7 +59,7 @@ const PREFIX_BYTES = ENC.encode(DOMAIN_PREFIX);
 const ROOT_TOKEN = Symbol("RootCert");
 
 export type AmountFormat = "raw" | "formatted";
-export type TimestampInput = Date | bigint | string;
+export type TimestampInput = Date | string;
 
 export interface OrderCommitment {
   algorithm: string;
@@ -175,18 +177,22 @@ export function verify(
     guard(sig.length === 3309, "invalid signature length");
     guard(ml_dsa65.verify(sig, concatBytes(PREFIX_BYTES, payloadBytes), leaf.pk), "bad signature");
     const p = parsePayload(payload);
-    const matches =
-      (expected.quote_id == null || expected.quote_id === p.quote_id) &&
-      (expected.order_id == null || expected.order_id === p.order_id) &&
-      expected.format === p.format &&
-      expected.from === p.from &&
-      expected.to === p.to &&
-      expected.amount_in === p.amount_in &&
-      expected.to_address === p.to_address &&
-      (expected.refund_address ?? null) === p.refund_address &&
-      (expected.integrator_fee_bps ?? null) === p.integrator_fee_bps &&
-      (expected.integrator_fee_recipient ?? null) === p.integrator_fee_recipient;
-    guard(matches, "signed payload does not match expected order terms");
+    const checks: [string, boolean][] = [
+      ["quote_id", expected.quote_id == null || expected.quote_id === p.quote_id],
+      ["order_id", expected.order_id == null || expected.order_id === p.order_id],
+      ["format", expected.format === p.format],
+      ["from", sameAsset(expected.from, p.from)],
+      ["to", sameAsset(expected.to, p.to)],
+      ["amount_in", expected.amount_in === p.amount_in],
+      ["to_address", sameAddr(expected.to_address, p.to_address)],
+      ["refund_address", sameOptAddr(expected.refund_address, p.refund_address)],
+      ["integrator_fee_bps", (expected.integrator_fee_bps ?? null) === p.integrator_fee_bps],
+      [
+        "integrator_fee_recipient",
+        sameOptAddr(expected.integrator_fee_recipient, p.integrator_fee_recipient),
+      ],
+    ];
+    for (const [field, ok] of checks) guard(ok, `expected order term mismatch: ${field}`);
     return p;
   });
 }
@@ -480,13 +486,34 @@ export function parseRfc3339Ns(s: string): bigint {
 }
 
 function toNowNs(now: TimestampInput): bigint {
-  if (typeof now === "bigint") return now;
   if (typeof now === "string") return parseRfc3339Ns(now);
   if (now instanceof Date && Number.isFinite(now.getTime()))
     return BigInt(now.getTime()) * 1_000_000n;
   fail("invalid now");
 }
 
+const asciiLower = (s: string): string => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+function sameAsset(a: string, b: string): boolean {
+  if (a === b) return true;
+  const ia = a.indexOf(".");
+  const ib = b.indexOf(".");
+  if (ia === -1 || ib === -1) return false;
+  const ca = asciiLower(a.slice(0, ia));
+  const ta = a.slice(ia + 1);
+  const tb = b.slice(ib + 1);
+  if (ca !== asciiLower(b.slice(0, ib))) return false;
+  if (ca === "solana" && (SOL_MINT_RE.test(ta) || SOL_MINT_RE.test(tb))) return ta === tb;
+  return asciiLower(ta) === asciiLower(tb);
+}
+function sameAddr(a: string, b: string): boolean {
+  return (
+    a === b || (EVM_ADDR_RE.test(a) && EVM_ADDR_RE.test(b) && a.toLowerCase() === b.toLowerCase())
+  );
+}
+function sameOptAddr(a: string | null | undefined, b: string | null): boolean {
+  const av = a ?? null;
+  return av === b || (av !== null && b !== null && sameAddr(av, b));
+}
 function eq(a: Uint8Array, b: Uint8Array): boolean {
   return a.length === b.length && a.every((x, i) => x === b[i]);
 }

@@ -72,6 +72,14 @@ test("conformance suite", () => {
       continue;
     }
     const p = run();
+    if (v.id === "valid_live_prod_order") {
+      assert.throws(() =>
+        verify(v.commitment!, v.expected_terms!, {
+          root,
+          now: 1_797_388_980_000_000_000n as unknown as string,
+        }),
+      );
+    }
     if (v.expected) {
       assert.deepEqual(
         {

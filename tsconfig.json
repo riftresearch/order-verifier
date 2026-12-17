@@ -10,7 +10,6 @@
     "noImplicitOverride": true,
     "noPropertyAccessFromIndexSignature": true,
     "declaration": true,
-    "sourceMap": true,
     "outDir": "./ts/dist",
     "rootDir": "./ts/src",
     "skipLibCheck": true

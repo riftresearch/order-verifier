@@ -1,7 +1,8 @@
 [package]
 name = "rift-order-verifier"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
+rust-version = "1.85"
 license = "MIT"
 description = "Offline verifier for Rift ML-DSA-65 RFC 9881 X.509 order commitments"
 repository = "https://github.com/riftresearch/order-verifier"
@@ -13,7 +14,7 @@ test-helpers = ["dep:aws-lc-rs", "dep:const-oid", "dep:x509-cert"]
 [dependencies]
 aws-lc-rs = { version = "1.20.0", optional = true }
 base64 = "0.22"
-chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 const-oid = { version = "0.9", optional = true }
 rustls-pki-types = { version = "1.16", features = ["std"] }
 rustls-webpki = { version = "0.103.17", default-features = false, features = ["aws-lc-rs", "std"] }

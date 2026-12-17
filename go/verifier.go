@@ -1,16 +1,18 @@
-// Package verifier verifies Rift ML-DSA-65 (FIPS 204) + RFC 9881 X.509 order commitments offline (SPEC.md).
+// Package verifier verifies Rift ML-DSA-65 (FIPS 204) + RFC 9881 X.509 order commitments offline.
+// See https://github.com/riftresearch/order-verifier/blob/main/SPEC.md.
 package verifier
 
 import (
+	"bytes"
 	"crypto/mldsa"
 	"crypto/x509"
 	_ "embed"
 	"encoding/base64"
-	"encoding/json"
+	"encoding/hex"
+	"encoding/json/v2"
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"sync"
 	"time"
@@ -19,7 +21,7 @@ import (
 //go:embed prod_root_cert.pem
 var prodRootPEM string
 
-// ProdRootCertPEM returns the pinned production Root CA PEM.
+// ProdRootCertPEM returns the pinned Root CA PEM.
 func ProdRootCertPEM() string { return prodRootPEM }
 
 const (
@@ -33,8 +35,7 @@ const (
 	MaxSigB64Bytes   = 8 * 1024
 )
 
-// ProdRootCert returns the parsed pinned production Root CA.
-var ProdRootCert = sync.OnceValue(func() *RootCert {
+var prodRootCert = sync.OnceValue(func() *RootCert {
 	r, err := ParseRootCert(prodRootPEM)
 	if err != nil {
 		panic("invalid pinned prod root cert: " + err.Error())
@@ -42,8 +43,13 @@ var ProdRootCert = sync.OnceValue(func() *RootCert {
 	return r
 })
 
+// ProdRootCert returns the parsed pinned Root CA.
+func ProdRootCert() *RootCert { return prodRootCert() }
+
+// RootCert is a parsed X.509 trust anchor. The zero value is invalid; construct via ParseRootCert or ProdRootCert.
 type RootCert struct{ pool *x509.CertPool }
 
+// OrderCommitment is the `commitment` object returned by Rift's order endpoints.
 type OrderCommitment struct {
 	Algorithm        string `json:"algorithm"`
 	CertificateChain string `json:"certificate_chain"`
@@ -51,6 +57,12 @@ type OrderCommitment struct {
 	Signature        string `json:"signature"`
 }
 
+// ExpectedOrderTerms holds the caller's own request values, matched exactly
+// except 0x + 40-hex EVM addresses in ToAddress, RefundAddress, and
+// IntegratorFeeRecipient, and <chain>.<asset> strings in From and To (except
+// Base58 Solana mint addresses), which match ASCII-case-insensitively.
+// Nil QuoteID or OrderID skips that check; nil RefundAddress, IntegratorFeeBps,
+// or IntegratorFeeRecipient requires null in the payload. Format is required ("formatted" or "raw").
 type ExpectedOrderTerms struct {
 	QuoteID                *string `json:"quote_id"`
 	OrderID                *string `json:"order_id"`
@@ -64,6 +76,7 @@ type ExpectedOrderTerms struct {
 	IntegratorFeeRecipient *string `json:"integrator_fee_recipient"`
 }
 
+// OrderPayload is the verified order payload returned by Verify.
 type OrderPayload struct {
 	Version                uint32    `json:"version"`
 	OrderID                string    `json:"order_id"`
@@ -81,6 +94,7 @@ type OrderPayload struct {
 	SignedAt               time.Time `json:"signed_at"`
 }
 
+// ParseRootCert parses a single PEM-encoded Root CA certificate.
 func ParseRootCert(pemStr string) (*RootCert, error) {
 	certs, err := parsePEM(pemStr, 1)
 	if err != nil {
@@ -91,6 +105,8 @@ func ParseRootCert(pemStr string) (*RootCert, error) {
 	return &RootCert{pool: pool}, nil
 }
 
+// Verify validates c against root and exp at time now (must be >= 1970-01-01T00:00:00Z)
+// and returns the signed payload. It does not enforce DepositDeadline; check it before sending funds.
 func Verify(root *RootCert, c *OrderCommitment, exp *ExpectedOrderTerms, now time.Time) (*OrderPayload, error) {
 	if root == nil || root.pool == nil || c == nil || exp == nil {
 		return nil, errors.New("root, commitment, and expected order terms must not be nil")
@@ -128,20 +144,15 @@ func Verify(root *RootCert, c *OrderCommitment, exp *ExpectedOrderTerms, now tim
 		return nil, errors.New("certificate chain must be non-CA leaf using ML-DSA-65")
 	}
 	sig, err := base64.StdEncoding.DecodeString(c.Signature)
-	if err != nil || len(sig) != 3309 {
-		return nil, errors.New("invalid signature")
+	if err != nil {
+		return nil, fmt.Errorf("invalid signature: %w", err)
 	}
 	if err := mldsa.Verify(pk, []byte(DomainPrefix+c.Payload), sig, nil); err != nil {
-		return nil, errors.New("invalid payload signature")
+		return nil, fmt.Errorf("invalid payload signature: %w", err)
 	}
 	var p OrderPayload
-	dec := json.NewDecoder(strings.NewReader(c.Payload))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&p); err != nil {
+	if err := json.Unmarshal([]byte(c.Payload), &p, json.RejectUnknownMembers(true)); err != nil {
 		return nil, fmt.Errorf("invalid payload JSON: %w", err)
-	}
-	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		return nil, errors.New("trailing tokens after payload JSON")
 	}
 	if p.Version != 1 || (p.Format != "raw" && p.Format != "formatted") ||
 		p.OrderID == "" || p.QuoteID == "" || p.DepositAddress == "" ||
@@ -150,11 +161,25 @@ func Verify(root *RootCert, c *OrderCommitment, exp *ExpectedOrderTerms, now tim
 		return nil, errors.New("invalid required payload field")
 	}
 	p.DepositDeadline, p.SignedAt = p.DepositDeadline.UTC(), p.SignedAt.UTC()
-	if (exp.QuoteID != nil && *exp.QuoteID != p.QuoteID) || (exp.OrderID != nil && *exp.OrderID != p.OrderID) ||
-		exp.Format != p.Format || exp.From != p.From || exp.To != p.To || exp.AmountIn != p.AmountIn ||
-		exp.ToAddress != p.ToAddress || !ptrEq(exp.RefundAddress, p.RefundAddress) ||
-		!ptrEq(exp.IntegratorFeeBps, p.IntegratorFeeBps) || !ptrEq(exp.IntegratorFeeRecipient, p.IntegratorFeeRecipient) {
-		return nil, errors.New("signed payload does not match expected order terms")
+	checks := []struct {
+		field string
+		ok    bool
+	}{
+		{"quote_id", exp.QuoteID == nil || *exp.QuoteID == p.QuoteID},
+		{"order_id", exp.OrderID == nil || *exp.OrderID == p.OrderID},
+		{"format", exp.Format == p.Format},
+		{"from", sameAsset(exp.From, p.From)},
+		{"to", sameAsset(exp.To, p.To)},
+		{"amount_in", exp.AmountIn == p.AmountIn},
+		{"to_address", sameAddr(exp.ToAddress, p.ToAddress)},
+		{"refund_address", sameOptAddr(exp.RefundAddress, p.RefundAddress)},
+		{"integrator_fee_bps", ptrEq(exp.IntegratorFeeBps, p.IntegratorFeeBps)},
+		{"integrator_fee_recipient", sameOptAddr(exp.IntegratorFeeRecipient, p.IntegratorFeeRecipient)},
+	}
+	for _, ch := range checks {
+		if !ch.ok {
+			return nil, fmt.Errorf("expected order term mismatch: %s", ch.field)
+		}
 	}
 	return &p, nil
 }
@@ -164,7 +189,7 @@ func parsePEM(pemStr string, maxBlocks int) ([]*x509.Certificate, error) {
 		return nil, errors.New("PEM too large")
 	}
 	var out []*x509.Certificate
-	for rest := []byte(strings.TrimSpace(pemStr)); len(rest) > 0; rest = []byte(strings.TrimSpace(string(rest))) {
+	for rest := bytes.TrimSpace([]byte(pemStr)); len(rest) > 0; rest = bytes.TrimSpace(rest) {
 		if len(out) >= maxBlocks {
 			return nil, errors.New("too many PEM blocks")
 		}
@@ -191,6 +216,69 @@ func allMLDSA65(chain []*x509.Certificate) bool {
 		}
 	}
 	return true
+}
+
+func eqASCIIFold(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range len(a) {
+		ca, cb := a[i], b[i]
+		if ca >= 'A' && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if cb >= 'A' && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
+			return false
+		}
+	}
+	return true
+}
+
+func isSolMint(s string) bool {
+	if len(s) < 32 || len(s) > 44 {
+		return false
+	}
+	for i := range len(s) {
+		b := s[i]
+		if !((b >= '1' && b <= '9') || (b >= 'A' && b <= 'Z' && b != 'I' && b != 'O') || (b >= 'a' && b <= 'z' && b != 'l')) {
+			return false
+		}
+	}
+	return true
+}
+
+func sameAsset(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ca, ta, okA := strings.Cut(a, ".")
+	cb, tb, okB := strings.Cut(b, ".")
+	if !okA || !okB || !eqASCIIFold(ca, cb) {
+		return false
+	}
+	if eqASCIIFold(ca, "solana") && (isSolMint(ta) || isSolMint(tb)) {
+		return ta == tb
+	}
+	return eqASCIIFold(ta, tb)
+}
+
+func sameAddr(a, b string) bool {
+	if a == b {
+		return true
+	}
+	if len(a) != 42 || len(b) != 42 || a[:2] != "0x" || b[:2] != "0x" {
+		return false
+	}
+	ab, errA := hex.DecodeString(a[2:])
+	bb, errB := hex.DecodeString(b[2:])
+	return errA == nil && errB == nil && bytes.Equal(ab, bb)
+}
+
+func sameOptAddr(a, b *string) bool {
+	return (a == nil && b == nil) || (a != nil && b != nil && sameAddr(*a, *b))
 }
 
 func ptrEq[T comparable](a, b *T) bool {

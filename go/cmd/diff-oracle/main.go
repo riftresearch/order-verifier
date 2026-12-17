@@ -96,4 +96,8 @@ func main() {
 		}
 		_ = enc.Encode(evalOne(r))
 	}
+	if err := sc.Err(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 }

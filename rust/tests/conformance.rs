@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use rift_order_verifier::{
@@ -91,13 +92,19 @@ fn conformance_suite() {
                 &root,
                 c,
                 v.expected_terms.as_ref().unwrap(),
-                DateTime::parse_from_rfc3339(v.now.as_ref().unwrap())
-                    .unwrap()
-                    .with_timezone(&Utc),
+                SystemTime::from(
+                    DateTime::parse_from_rfc3339(v.now.as_ref().unwrap())
+                        .unwrap()
+                        .with_timezone(&Utc),
+                ),
             ),
             other => panic!("unknown mode {other}"),
         };
         assert_eq!(res.is_ok(), v.expect_valid, "{}: {res:?}", v.id);
+        if v.id == "valid_live_prod_order" {
+            let pre_epoch = UNIX_EPOCH - Duration::from_secs(1);
+            assert!(verify(&root, c, v.expected_terms.as_ref().unwrap(), pre_epoch).is_err());
+        }
         if let (Err(e), Some(want)) = (&res, &v.expect_error) {
             assert_eq!(&e.0, want, "{}", v.id);
         }
@@ -123,15 +130,20 @@ fn conformance_suite() {
                 "{}",
                 v.id
             );
-            assert_eq!(fmt_dt(p.deposit_deadline), exp.deposit_deadline, "{}", v.id);
             assert_eq!(
-                ns_str(p.deposit_deadline),
+                fmt_dt(p.deposit_deadline.into()),
+                exp.deposit_deadline,
+                "{}",
+                v.id
+            );
+            assert_eq!(
+                ns_str(p.deposit_deadline.into()),
                 exp.deposit_deadline_ns,
                 "{}",
                 v.id
             );
-            assert_eq!(fmt_dt(p.signed_at), exp.signed_at, "{}", v.id);
-            assert_eq!(ns_str(p.signed_at), exp.signed_at_ns, "{}", v.id);
+            assert_eq!(fmt_dt(p.signed_at.into()), exp.signed_at, "{}", v.id);
+            assert_eq!(ns_str(p.signed_at.into()), exp.signed_at_ns, "{}", v.id);
         }
     }
 }

@@ -34,6 +34,11 @@ _RFC3339_RE = re.compile(
     r"(?:\.([0-9]{1,9}))?([Zz]|([+-])([0-9]{2}):([0-9]{2}))",
     re.ASCII,
 )
+_EVM_ADDR_RE = re.compile(r"0x[0-9a-fA-F]{40}", re.ASCII)
+_SOL_MINT_RE = re.compile(r"[1-9A-HJ-NP-Za-km-z]{32,44}", re.ASCII)
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+_ASSET_FIELDS = frozenset({"from", "to"})
+_ADDR_FIELDS = frozenset({"to_address", "refund_address", "integrator_fee_recipient"})
 _REQ_KEYS = (
     "order_id",
     "quote_id",
@@ -50,14 +55,14 @@ _PAYLOAD_KEYS = frozenset(
     (*_REQ_KEYS, "version", "refund_address", "integrator_fee_bps", "integrator_fee_recipient")
 )
 _TERM_FIELDS = (
-    "format",
-    "from_asset",
-    "to_asset",
-    "amount_in",
-    "to_address",
-    "refund_address",
-    "integrator_fee_bps",
-    "integrator_fee_recipient",
+    ("format", "format"),
+    ("from_asset", "from"),
+    ("to_asset", "to"),
+    ("amount_in", "amount_in"),
+    ("to_address", "to_address"),
+    ("refund_address", "refund_address"),
+    ("integrator_fee_bps", "integrator_fee_bps"),
+    ("integrator_fee_recipient", "integrator_fee_recipient"),
 )
 _EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
 
@@ -125,7 +130,7 @@ def verify(
     expected: ExpectedOrderTerms,
     *,
     root: RootCert | None = None,
-    now: datetime.datetime | str | int | None = None,
+    now: datetime.datetime | str | None = None,
 ) -> OrderPayload:
     try:
         r = prod_root_cert() if root is None else root
@@ -167,12 +172,17 @@ def verify(
         pk.verify(sig, DOMAIN_PREFIX + payload_b)
 
         p = _parse_payload(payload_s)
-        matches = (
-            (expected.quote_id is None or expected.quote_id == p.quote_id)
-            and (expected.order_id is None or expected.order_id == p.order_id)
-            and all(getattr(expected, f) == getattr(p, f) for f in _TERM_FIELDS)
-        )
-        _ensure(matches, "signed payload does not match expected order terms")
+        for attr in ("quote_id", "order_id"):
+            want = getattr(expected, attr)
+            _ensure(
+                want is None or want == getattr(p, attr),
+                f"expected order term mismatch: {attr}",
+            )
+        for attr, wire in _TERM_FIELDS:
+            _ensure(
+                _same_term(wire, getattr(expected, attr), getattr(p, attr)),
+                f"expected order term mismatch: {wire}",
+            )
         return p
     except VerificationError:
         raise
@@ -250,16 +260,44 @@ def parse_rfc3339_ns(s: str) -> int:
     return _dt_to_ns(utc) + int((m.group(7) or "").ljust(9, "0"))
 
 
-def _now_to_ns(now: datetime.datetime | str | int | None) -> int:
+def _now_to_ns(now: datetime.datetime | str | None) -> int:
     if now is None:
         return _dt_to_ns(datetime.datetime.now(datetime.timezone.utc))
-    if type(now) is int:
-        return now
     if type(now) is str:
         return parse_rfc3339_ns(now)
     if isinstance(now, datetime.datetime) and now.tzinfo is not None:
         return _dt_to_ns(now)
     raise VerificationError("invalid now")
+
+
+def _same_asset(a: str, b: str) -> bool:
+    if "." not in a or "." not in b:
+        return False
+    ca, ta = a.split(".", 1)
+    cb, tb = b.split(".", 1)
+    cal = ca.translate(_ASCII_LOWER)
+    if cal != cb.translate(_ASCII_LOWER):
+        return False
+    if cal == "solana" and (
+        _SOL_MINT_RE.fullmatch(ta) is not None or _SOL_MINT_RE.fullmatch(tb) is not None
+    ):
+        return ta == tb
+    return ta.translate(_ASCII_LOWER) == tb.translate(_ASCII_LOWER)
+
+
+def _same_term(field: str, a: object, b: object) -> bool:
+    if a == b:
+        return True
+    if type(a) is not str or type(b) is not str:
+        return False
+    if field in _ASSET_FIELDS:
+        return _same_asset(a, b)
+    return (
+        field in _ADDR_FIELDS
+        and _EVM_ADDR_RE.fullmatch(a) is not None
+        and _EVM_ADDR_RE.fullmatch(b) is not None
+        and a.lower() == b.lower()
+    )
 
 
 def _ensure(cond: bool, msg: str) -> None:

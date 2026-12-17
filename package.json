@@ -1,6 +1,6 @@
 {
   "name": "@riftresearch/order-verifier",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Offline verifier for Rift ML-DSA-65 RFC 9881 X.509 order commitments (Node & Browser)",
   "license": "MIT",
   "repository": {
@@ -16,7 +16,8 @@
   "exports": {
     ".": {
       "types": "./ts/dist/index.d.ts",
-      "import": "./ts/dist/index.js"
+      "import": "./ts/dist/index.js",
+      "default": "./ts/dist/index.js"
     }
   },
   "files": [

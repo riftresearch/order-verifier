@@ -102,6 +102,15 @@ def test_conformance_vector(v: dict[str, Any]) -> None:
             assert str(exc_info.value) == v["expect_error"]
         return
     p = verify(v["commitment"], _exp(v["expected_terms"]), root=root, now=v["now"])
+    if v["id"] == "valid_live_prod_order":
+        for bad_now in (1_797_388_980_000_000_000, datetime.datetime(2026, 12, 16, 2, 43)):
+            with pytest.raises(VerificationError):
+                verify(
+                    v["commitment"],
+                    _exp(v["expected_terms"]),
+                    root=root,
+                    now=bad_now,  # type: ignore[arg-type]
+                )
     if v.get("expected") is not None:
         assert {
             "version": p.version,
