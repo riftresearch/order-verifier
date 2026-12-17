@@ -66,7 +66,7 @@ fn summary(p: &OrderPayload) -> Value {
         "version": p.version,
         "order_id": p.order_id, "quote_id": p.quote_id, "format": p.format,
         "deposit_address": p.deposit_address, "from": p.from, "to": p.to,
-        "amount_in": p.amount_in, "to_address": p.to_address, "refund_address": p.refund_address,
+        "quoted_amount_in": p.quoted_amount_in, "to_address": p.to_address, "refund_address": p.refund_address,
         "integrator_fee_bps": p.integrator_fee_bps, "integrator_fee_recipient": p.integrator_fee_recipient,
         "deposit_deadline": fmt_dt(p.deposit_deadline.into()), "deposit_deadline_ns": ns_str(p.deposit_deadline.into()),
         "signed_at": fmt_dt(p.signed_at.into()), "signed_at_ns": ns_str(p.signed_at.into()),
@@ -78,7 +78,7 @@ fn base_map() -> serde_json::Map<String, Value> {
         "version": 1, "order_id": "01980000-0000-7000-8000-0000c0ffee43",
         "quote_id": "01980000-0000-7000-8000-0000c0ffee42", "format": "formatted",
         "deposit_address": "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
-        "from": "bitcoin.btc", "to": "ethereum.usdc", "amount_in": "0.5",
+        "from": "bitcoin.btc", "to": "ethereum.usdc", "quoted_amount_in": "0.5",
         "to_address": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
         "refund_address": "bc1q45qqgkrdq65wh2e0rc0ku3yg9ctgdu7kuagxr5",
         "integrator_fee_bps": 10,
@@ -108,7 +108,7 @@ fn base_exp() -> ExpectedOrderTerms {
         format: AmountFormat::Formatted,
         from: "bitcoin.btc".into(),
         to: "ethereum.usdc".into(),
-        amount_in: "0.5".into(),
+        quoted_amount_in: "0.5".into(),
         to_address: "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266".into(),
         refund_address: Some("bc1q45qqgkrdq65wh2e0rc0ku3yg9ctgdu7kuagxr5".into()),
         integrator_fee_bps: Some(10),
@@ -277,7 +277,7 @@ fn main() {
         format: AmountFormat::Formatted,
         from: prod_order["from"].as_str().unwrap().into(),
         to: prod_order["to"].as_str().unwrap().into(),
-        amount_in: prod_order["amount_in"].as_str().unwrap().into(),
+        quoted_amount_in: prod_order["quoted_amount_in"].as_str().unwrap().into(),
         to_address: prod_order["to_address"].as_str().unwrap().into(),
         refund_address: prod_order["refund_address"].as_str().map(str::to_owned),
         integrator_fee_bps: None,
@@ -288,7 +288,7 @@ fn main() {
         &prod_root,
         &prod_comm,
         &prod_exp,
-        parse_dt("2026-12-16T02:43:00Z").into(),
+        parse_dt("2026-12-17T16:53:16Z").into(),
     )
     .unwrap();
     add(
@@ -297,7 +297,7 @@ fn main() {
         &prod_root_pem,
         Some(prod_comm.clone()),
         Some(prod_exp.clone()),
-        Some("2026-12-16T02:43:00Z"),
+        Some("2026-12-17T16:53:16Z"),
         true,
     );
     let mut prod_exp_eip55 = prod_exp.clone();
@@ -308,7 +308,7 @@ fn main() {
         &prod_root_pem,
         Some(prod_comm.clone()),
         Some(prod_exp_eip55),
-        Some("2026-12-16T02:43:00Z"),
+        Some("2026-12-17T16:53:16Z"),
         true,
     );
     let mut prod_exp_asset_case = prod_exp.clone();
@@ -320,7 +320,7 @@ fn main() {
         &prod_root_pem,
         Some(prod_comm.clone()),
         Some(prod_exp_asset_case),
-        Some("2026-12-16T02:43:00Z"),
+        Some("2026-12-17T16:53:16Z"),
         true,
     );
     let mut prod_exp_unicode_fold = prod_exp.clone();
@@ -331,7 +331,7 @@ fn main() {
         &prod_root_pem,
         Some(prod_comm.clone()),
         Some(prod_exp_unicode_fold),
-        Some("2026-12-16T02:43:00Z"),
+        Some("2026-12-17T16:53:16Z"),
         false,
     );
     let mut prod_exp_upper_0x = prod_exp;
@@ -342,7 +342,7 @@ fn main() {
         &prod_root_pem,
         Some(prod_comm),
         Some(prod_exp_upper_0x),
-        Some("2026-12-16T02:43:00Z"),
+        Some("2026-12-17T16:53:16Z"),
         false,
     );
     add(
@@ -567,12 +567,12 @@ fn main() {
             &leaf_pem,
             &payload_with(&[
                 ("format", Some(json!("raw"))),
-                ("amount_in", Some(json!(u256))),
+                ("quoted_amount_in", Some(json!(u256))),
             ]),
         )),
         Some(ExpectedOrderTerms {
             format: AmountFormat::Raw,
-            amount_in: u256.into(),
+            quoted_amount_in: u256.into(),
             ..base_exp()
         }),
         None,
@@ -587,13 +587,13 @@ fn main() {
             &leaf_pem,
             &payload_with(&[
                 ("format", Some(json!("raw"))),
-                ("amount_in", Some(json!("1"))),
+                ("quoted_amount_in", Some(json!("1"))),
                 ("integrator_fee_bps", Some(json!(65535))),
             ]),
         )),
         Some(ExpectedOrderTerms {
             format: AmountFormat::Raw,
-            amount_in: "1".into(),
+            quoted_amount_in: "1".into(),
             integrator_fee_bps: Some(65535),
             ..base_exp()
         }),
@@ -690,7 +690,9 @@ fn main() {
     mutate_exp("err_exp_format", |e| e.format = AmountFormat::Raw);
     mutate_exp("err_exp_from", |e| e.from = "ethereum.eth".into());
     mutate_exp("err_exp_to", |e| e.to = "arbitrum.usdc".into());
-    mutate_exp("err_exp_amount_in", |e| e.amount_in = "0.50".into());
+    mutate_exp("err_exp_quoted_amount_in", |e| {
+        e.quoted_amount_in = "0.50".into()
+    });
     mutate_exp("err_exp_to_address", |e| {
         e.to_address = "0x000000000000000000000000000000000000dead".into()
     });
@@ -1021,7 +1023,7 @@ fn main() {
             "err_exp_format" => Some("format"),
             "err_exp_from" | "err_exp_solana_mint_case" => Some("from"),
             "err_exp_to" | "err_exp_asset_unicode_fold" => Some("to"),
-            "err_exp_amount_in" => Some("amount_in"),
+            "err_exp_quoted_amount_in" => Some("quoted_amount_in"),
             "err_exp_to_address" | "err_exp_evm_uppercase_0x" => Some("to_address"),
             "err_exp_refund_address" | "err_exp_non_evm_case" => Some("refund_address"),
             "err_exp_fee_bps" => Some("integrator_fee_bps"),

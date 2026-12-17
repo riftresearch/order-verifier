@@ -41,7 +41,7 @@ const REQ_KEYS = [
   "deposit_address",
   "from",
   "to",
-  "amount_in",
+  "quoted_amount_in",
   "to_address",
   "deposit_deadline",
   "signed_at",
@@ -74,7 +74,7 @@ export interface ExpectedOrderTerms {
   format: AmountFormat;
   from: string;
   to: string;
-  amount_in: string;
+  quoted_amount_in: string;
   to_address: string;
   refund_address: string | null;
   integrator_fee_bps: number | null;
@@ -89,7 +89,7 @@ export interface OrderPayload {
   deposit_address: string;
   from: string;
   to: string;
-  amount_in: string;
+  quoted_amount_in: string;
   to_address: string;
   refund_address: string | null;
   integrator_fee_bps: number | null;
@@ -183,7 +183,7 @@ export function verify(
       ["format", expected.format === p.format],
       ["from", sameAsset(expected.from, p.from)],
       ["to", sameAsset(expected.to, p.to)],
-      ["amount_in", expected.amount_in === p.amount_in],
+      ["quoted_amount_in", expected.quoted_amount_in === p.quoted_amount_in],
       ["to_address", sameAddr(expected.to_address, p.to_address)],
       ["refund_address", sameOptAddr(expected.refund_address, p.refund_address)],
       ["integrator_fee_bps", (expected.integrator_fee_bps ?? null) === p.integrator_fee_bps],
@@ -426,7 +426,7 @@ function parsePayload(s: string): OrderPayload {
     deposit_address: req("deposit_address"),
     from: req("from"),
     to: req("to"),
-    amount_in: req("amount_in"),
+    quoted_amount_in: req("quoted_amount_in"),
     to_address: req("to_address"),
     refund_address,
     integrator_fee_bps: bps,

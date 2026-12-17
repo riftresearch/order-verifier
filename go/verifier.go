@@ -69,7 +69,7 @@ type ExpectedOrderTerms struct {
 	Format                 string  `json:"format"`
 	From                   string  `json:"from"`
 	To                     string  `json:"to"`
-	AmountIn               string  `json:"amount_in"`
+	QuotedAmountIn         string  `json:"quoted_amount_in"`
 	ToAddress              string  `json:"to_address"`
 	RefundAddress          *string `json:"refund_address"`
 	IntegratorFeeBps       *uint16 `json:"integrator_fee_bps"`
@@ -85,7 +85,7 @@ type OrderPayload struct {
 	DepositAddress         string    `json:"deposit_address"`
 	From                   string    `json:"from"`
 	To                     string    `json:"to"`
-	AmountIn               string    `json:"amount_in"`
+	QuotedAmountIn         string    `json:"quoted_amount_in"`
 	ToAddress              string    `json:"to_address"`
 	RefundAddress          *string   `json:"refund_address"`
 	IntegratorFeeBps       *uint16   `json:"integrator_fee_bps"`
@@ -156,7 +156,7 @@ func Verify(root *RootCert, c *OrderCommitment, exp *ExpectedOrderTerms, now tim
 	}
 	if p.Version != 1 || (p.Format != "raw" && p.Format != "formatted") ||
 		p.OrderID == "" || p.QuoteID == "" || p.DepositAddress == "" ||
-		p.From == "" || p.To == "" || p.AmountIn == "" || p.ToAddress == "" ||
+		p.From == "" || p.To == "" || p.QuotedAmountIn == "" || p.ToAddress == "" ||
 		p.DepositDeadline.IsZero() || p.SignedAt.IsZero() {
 		return nil, errors.New("invalid required payload field")
 	}
@@ -170,7 +170,7 @@ func Verify(root *RootCert, c *OrderCommitment, exp *ExpectedOrderTerms, now tim
 		{"format", exp.Format == p.Format},
 		{"from", sameAsset(exp.From, p.From)},
 		{"to", sameAsset(exp.To, p.To)},
-		{"amount_in", exp.AmountIn == p.AmountIn},
+		{"quoted_amount_in", exp.QuotedAmountIn == p.QuotedAmountIn},
 		{"to_address", sameAddr(exp.ToAddress, p.ToAddress)},
 		{"refund_address", sameOptAddr(exp.RefundAddress, p.RefundAddress)},
 		{"integrator_fee_bps", ptrEq(exp.IntegratorFeeBps, p.IntegratorFeeBps)},

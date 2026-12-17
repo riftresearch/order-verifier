@@ -36,7 +36,7 @@ struct Expected {
     deposit_address: String,
     from: String,
     to: String,
-    amount_in: String,
+    quoted_amount_in: String,
     to_address: String,
     refund_address: Option<String>,
     integrator_fee_bps: Option<u16>,
@@ -121,7 +121,7 @@ fn conformance_suite() {
             assert_eq!(p.deposit_address, exp.deposit_address, "{}", v.id);
             assert_eq!(p.from, exp.from, "{}", v.id);
             assert_eq!(p.to, exp.to, "{}", v.id);
-            assert_eq!(p.amount_in, exp.amount_in, "{}", v.id);
+            assert_eq!(p.quoted_amount_in, exp.quoted_amount_in, "{}", v.id);
             assert_eq!(p.to_address, exp.to_address, "{}", v.id);
             assert_eq!(p.refund_address, exp.refund_address, "{}", v.id);
             assert_eq!(p.integrator_fee_bps, exp.integrator_fee_bps, "{}", v.id);

@@ -113,7 +113,7 @@ func TestConformanceVectors(t *testing.T) {
 					"version":  p.Version,
 					"order_id": p.OrderID, "quote_id": p.QuoteID, "format": p.Format,
 					"deposit_address": p.DepositAddress, "from": p.From, "to": p.To,
-					"amount_in": p.AmountIn, "to_address": p.ToAddress, "refund_address": p.RefundAddress,
+					"quoted_amount_in": p.QuotedAmountIn, "to_address": p.ToAddress, "refund_address": p.RefundAddress,
 					"integrator_fee_bps": p.IntegratorFeeBps, "integrator_fee_recipient": p.IntegratorFeeRecipient,
 					"deposit_deadline": fmtAuto(p.DepositDeadline), "deposit_deadline_ns": epochNanosString(p.DepositDeadline),
 					"signed_at": fmtAuto(p.SignedAt), "signed_at_ns": epochNanosString(p.SignedAt),

@@ -46,7 +46,7 @@ _REQ_KEYS = (
     "deposit_address",
     "from",
     "to",
-    "amount_in",
+    "quoted_amount_in",
     "to_address",
     "deposit_deadline",
     "signed_at",
@@ -58,7 +58,7 @@ _TERM_FIELDS = (
     ("format", "format"),
     ("from_asset", "from"),
     ("to_asset", "to"),
-    ("amount_in", "amount_in"),
+    ("quoted_amount_in", "quoted_amount_in"),
     ("to_address", "to_address"),
     ("refund_address", "refund_address"),
     ("integrator_fee_bps", "integrator_fee_bps"),
@@ -91,7 +91,7 @@ class ExpectedOrderTerms:
     format: str
     from_asset: str
     to_asset: str
-    amount_in: str
+    quoted_amount_in: str
     to_address: str
     refund_address: str | None = None
     integrator_fee_bps: int | None = None
@@ -109,7 +109,7 @@ class OrderPayload:
     deposit_address: str
     from_asset: str
     to_asset: str
-    amount_in: str
+    quoted_amount_in: str
     to_address: str
     refund_address: str | None
     integrator_fee_bps: int | None

@@ -76,7 +76,7 @@ pub struct ExpectedOrderTerms {
     pub format: AmountFormat,
     pub from: String,
     pub to: String,
-    pub amount_in: String,
+    pub quoted_amount_in: String,
     pub to_address: String,
     pub refund_address: Option<String>,
     pub integrator_fee_bps: Option<u16>,
@@ -93,7 +93,7 @@ pub struct OrderPayload {
     pub deposit_address: String,
     pub from: String,
     pub to: String,
-    pub amount_in: String,
+    pub quoted_amount_in: String,
     pub to_address: String,
     #[serde(default)]
     pub refund_address: Option<String>,
@@ -175,7 +175,7 @@ pub fn verify(
         &p.deposit_address,
         &p.from,
         &p.to,
-        &p.amount_in,
+        &p.quoted_amount_in,
         &p.to_address,
     ];
     ensure(
@@ -194,7 +194,10 @@ pub fn verify(
         ("format", exp.format == p.format),
         ("from", same_asset(&exp.from, &p.from)),
         ("to", same_asset(&exp.to, &p.to)),
-        ("amount_in", exp.amount_in == p.amount_in),
+        (
+            "quoted_amount_in",
+            exp.quoted_amount_in == p.quoted_amount_in,
+        ),
         ("to_address", same_addr(&exp.to_address, &p.to_address)),
         (
             "refund_address",

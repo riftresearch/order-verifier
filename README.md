@@ -21,14 +21,14 @@ Go, Rust, and Python delegate X.509 chain validation to their standard verifiers
    - Strings must match exactly (`"0.5"` != `"0.50"`), except:
      - 42-character `0x`-prefixed EVM addresses in `to_address`, `refund_address`, and `integrator_fee_recipient` match ASCII-case-insensitively.
      - `from` and `to` (`<chain>.<asset>`) match ASCII-case-insensitively, except Base58 Solana mint addresses after `solana.`, which stay case-sensitive.
-     - Use the same asset form as `format` (token-list alias vs `evm:<id>.0x…` raw address) and trim trailing zeros on formatted `amount_in` (`"0.00030"` → `"0.0003"`). `OrderPayload` retains the exact signed strings (EVM addresses are lowercase, so wrap `order.deposit_address` with `Web3.to_checksum_address` in `web3.py`).
+     - Use the same asset form as `format` (token-list alias vs `evm:<id>.0x…` raw address) and trim trailing zeros on formatted `quoted_amount_in` (`"0.00030"` → `"0.0003"`). `OrderPayload` retains the exact signed strings (EVM addresses are lowercase, so wrap `order.deposit_address` with `Web3.to_checksum_address` in `web3.py`).
    - `now` must be `>= 1970-01-01T00:00:00Z`. TypeScript accepts `Date` or an RFC 3339 string, and Python accepts a timezone-aware `datetime` or an RFC 3339 string (both default to current UTC time and reject numeric timestamps). Go and Rust take `time.Time` / `std::time::SystemTime` explicitly.
-3. Read `deposit_address`, `amount_in`, `to_address`, and `deposit_deadline` **only** from the returned `OrderPayload` — ignore untrusted outer response fields — and check that `deposit_deadline` has not passed before sending funds (`verify` does not enforce `deposit_deadline`, so historical orders remain verifiable).
+3. Read `deposit_address`, `quoted_amount_in`, `to_address`, and `deposit_deadline` **only** from the returned `OrderPayload` — ignore untrusted outer response fields — and check that `deposit_deadline` has not passed before sending funds (`verify` does not enforce `deposit_deadline`, so historical orders remain verifiable).
 
 ### TypeScript
 
 ```bash
-npm install github:riftresearch/order-verifier#v0.2.0
+npm install github:riftresearch/order-verifier#v0.3.0
 ```
 
 Requires lifecycle scripts (`prepare` compiles `ts/src`); omit `--ignore-scripts` and allow the package in pnpm v10's `onlyBuiltDependencies`.
@@ -54,7 +54,7 @@ const order = verify(commitment, {
   format: quoteReq.format ?? "formatted", // "formatted" (POST /quote default) or "raw"
   from: quoteReq.from,
   to: quoteReq.to,
-  amount_in: quoteReq.amount_in,
+  quoted_amount_in: quoteReq.amount_in,
   to_address: orderReq.to_address,
   refund_address: orderReq.refund_address ?? null,
   integrator_fee_bps: quoteReq.integrator_fee_bps ?? null,
@@ -70,7 +70,7 @@ if (BigInt(Date.now()) * 1_000_000n >= order.deposit_deadline_ns) {
 ### Go
 
 ```bash
-go get github.com/riftresearch/order-verifier/go@v0.2.0
+go get github.com/riftresearch/order-verifier/go@v0.3.0
 ```
 
 Requires Go 1.27+ (`GOTOOLCHAIN=auto` downloads it automatically).
@@ -94,7 +94,7 @@ order, err := verifier.Verify(
 		Format:                 cmp.Or(quoteReq.Format, "formatted"), // "formatted" (POST /quote default) or "raw"
 		From:                   quoteReq.From,
 		To:                     quoteReq.To,
-		AmountIn:               quoteReq.AmountIn,
+		QuotedAmountIn:         quoteReq.AmountIn,
 		ToAddress:              orderReq.ToAddress,
 		RefundAddress:          orderReq.RefundAddress,
 		IntegratorFeeBps:       quoteReq.IntegratorFeeBps,
@@ -114,7 +114,7 @@ if !time.Now().Before(order.DepositDeadline) {
 ### Rust
 
 ```bash
-cargo add --git https://github.com/riftresearch/order-verifier --tag v0.2.0 rift-order-verifier
+cargo add --git https://github.com/riftresearch/order-verifier --tag v0.3.0 rift-order-verifier
 ```
 
 ```rust
@@ -130,7 +130,7 @@ let order = verify(
         format: quote_req.format.unwrap_or(AmountFormat::Formatted), // POST /quote default or Raw
         from: quote_req.from,
         to: quote_req.to,
-        amount_in: quote_req.amount_in,
+        quoted_amount_in: quote_req.amount_in,
         to_address: order_req.to_address,
         refund_address: order_req.refund_address,
         integrator_fee_bps: quote_req.integrator_fee_bps,
@@ -147,7 +147,7 @@ if SystemTime::now() >= order.deposit_deadline {
 ### Python
 
 ```bash
-uv add "rift-order-verifier @ git+https://github.com/riftresearch/order-verifier@v0.2.0#subdirectory=python"
+uv add "rift-order-verifier @ git+https://github.com/riftresearch/order-verifier@v0.3.0#subdirectory=python"
 ```
 
 ```python
@@ -162,7 +162,7 @@ order = verify(
         format=quote_req.get("format", "formatted"),  # "formatted" (POST /quote default) or "raw"
         from_asset=quote_req["from"],  # renamed from `from` (Python keyword)
         to_asset=quote_req["to"],
-        amount_in=quote_req["amount_in"],
+        quoted_amount_in=quote_req["amount_in"],
         to_address=order_req["to_address"],
         refund_address=order_req.get("refund_address"),
         integrator_fee_bps=quote_req.get("integrator_fee_bps"),

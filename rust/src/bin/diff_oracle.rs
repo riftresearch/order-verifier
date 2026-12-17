@@ -81,7 +81,7 @@ fn eval(req: &Req) -> Resp {
                 "version": p.version,
                 "order_id": p.order_id, "quote_id": p.quote_id, "format": p.format,
                 "deposit_address": p.deposit_address, "from": p.from, "to": p.to,
-                "amount_in": p.amount_in, "to_address": p.to_address, "refund_address": p.refund_address,
+                "quoted_amount_in": p.quoted_amount_in, "to_address": p.to_address, "refund_address": p.refund_address,
                 "integrator_fee_bps": p.integrator_fee_bps, "integrator_fee_recipient": p.integrator_fee_recipient,
                 "deposit_deadline": fmt_dt(p.deposit_deadline.into()), "deposit_deadline_ns": ns_str(p.deposit_deadline.into()),
                 "signed_at": fmt_dt(p.signed_at.into()), "signed_at_ns": ns_str(p.signed_at.into()),

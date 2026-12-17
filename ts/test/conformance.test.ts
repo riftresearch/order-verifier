@@ -90,7 +90,7 @@ test("conformance suite", () => {
           deposit_address: p.deposit_address,
           from: p.from,
           to: p.to,
-          amount_in: p.amount_in,
+          quoted_amount_in: p.quoted_amount_in,
           to_address: p.to_address,
           refund_address: p.refund_address,
           integrator_fee_bps: p.integrator_fee_bps,

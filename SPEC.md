@@ -6,7 +6,7 @@ Each verifier exposes a single `verify` (`Verify` in Go) function that takes the
 `commitment` object returned by Rift's API (`?include_commitment=true`) and your
 `ExpectedOrderTerms`, and returns the **verified `OrderPayload`**. Untrusted
 outer HTTP order fields are ignored; callers MUST consume `deposit_address`,
-`amount_in`, `to_address`, and `deposit_deadline` solely from the returned
+`quoted_amount_in`, `to_address`, and `deposit_deadline` solely from the returned
 payload. `verify` does not enforce `now < deposit_deadline` (so historical and
 re-signed orders remain verifiable); callers about to broadcast a deposit MUST
 check `deposit_deadline` on the returned `OrderPayload`.
@@ -65,7 +65,7 @@ Every verifier enforces:
    tokens:
    - `version`: integer `1`
    - `format`: `"raw"` or `"formatted"`
-   - `order_id`, `quote_id`, `deposit_address`, `from`, `to`, `amount_in`,
+   - `order_id`, `quote_id`, `deposit_address`, `from`, `to`, `quoted_amount_in`,
      `to_address`: non-empty strings
    - `refund_address`: optional `null` or string (always the creation-time
      explicit `refund_address`, even if the outer order response later fills in
